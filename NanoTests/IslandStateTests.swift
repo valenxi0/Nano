@@ -1355,6 +1355,12 @@ final class IslandStateTests: XCTestCase {
         XCTAssertEqual(obstruction, NanoDisplayObstruction(housing: .dynamicIsland, width: 112, height: 34))
     }
 
+    func testTouchScreenOnlyClassifiesTheDisplayItIsBuiltInto() {
+        XCTAssertTrue(NanoTouchScreen.isBuiltInTouchDisplay(isBuiltIn: true, hasTouchScreen: true))
+        XCTAssertFalse(NanoTouchScreen.isBuiltInTouchDisplay(isBuiltIn: false, hasTouchScreen: true))
+        XCTAssertFalse(NanoTouchScreen.isBuiltInTouchDisplay(isBuiltIn: true, hasTouchScreen: false))
+    }
+
     func testDynamicIslandWithoutReportedGeometryKeepsTheFallbackClear() {
         let obstruction = NanoDisplayObstruction.measure(
             screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),

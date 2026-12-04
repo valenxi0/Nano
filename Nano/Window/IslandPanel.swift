@@ -1,5 +1,7 @@
 import AppKit
 import Combine
+import IOKit
+import IOKit.hid
 import os
 import SwiftUI
 
@@ -204,10 +206,66 @@ struct NanoDisplayObstruction: Equatable {
 
 extension NSScreen {
     var isBuiltInTouchDisplay: Bool {
-        guard #available(macOS 27.0, *), touchCapabilities.contains(.multiTouch),
-              let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         else { return false }
-        return CGDisplayIsBuiltin(CGDirectDisplayID(number.uint32Value)) != 0
+        return NanoTouchScreen.isBuiltInTouchDisplay(
+            isBuiltIn: CGDisplayIsBuiltin(CGDirectDisplayID(number.uint32Value)) != 0
+        )
+    }
+}
+
+/// Whether this Mac has a touchscreen. The PROLED MacBook Pro (October 2026)
+/// is the only Mac with one, and its built-in display is the one with the
+/// Dynamic Island.
+///
+/// AppKit only reports this through `NSScreen.touchCapabilities` in the macOS
+/// 27 SDK, so asking IOKit keeps the app building against the SDK the README
+/// asks for and answers the same question on the hardware.
+enum NanoTouchScreen {
+    /// A HID digitizer, which is the touch layer under the panel.
+    private static let digitizerUsagePage = 0x0D
+    private static let touchScreenUsage = 0x04
+
+    /// Read once: the hardware does not change while Nano runs.
+    static let isPresent: Bool = registryHasDigitizer()
+
+    /// A touchscreen only counts on the display it is built into; an external
+    /// monitor is never it.
+    static func isBuiltInTouchDisplay(
+        isBuiltIn: Bool,
+        hasTouchScreen: Bool = NanoTouchScreen.isPresent
+    ) -> Bool {
+        isBuiltIn && hasTouchScreen
+    }
+
+    private static func registryHasDigitizer() -> Bool {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(
+            kIOMainPortDefault,
+            IOServiceMatching("IOHIDDevice"),
+            &iterator
+        ) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(iterator) }
+
+        while true {
+            let service = IOIteratorNext(iterator)
+            guard service != 0 else { return false }
+            defer { IOObjectRelease(service) }
+            if integerProperty(service, kIOHIDPrimaryUsagePageKey) == digitizerUsagePage,
+               integerProperty(service, kIOHIDPrimaryUsageKey) == touchScreenUsage {
+                return true
+            }
+        }
+    }
+
+    private static func integerProperty(_ service: io_service_t, _ key: String) -> Int? {
+        guard let value = IORegistryEntryCreateCFProperty(
+            service,
+            key as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() as? NSNumber else { return nil }
+        return value.intValue
     }
 }
 
