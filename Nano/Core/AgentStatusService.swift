@@ -210,13 +210,13 @@ enum AgentProviderID: String, CaseIterable, Identifiable, Codable, Sendable {
     var usageUnavailableHelp: String {
         switch self {
         case .pi:
-            "Pi runs on your own provider keys — their quota shows under that provider."
+            String(localized: "Pi runs on your own provider keys — their quota shows under that provider.")
         case .goose:
-            "Goose runs on your own provider keys — their quota shows under that provider."
+            String(localized: "Goose runs on your own provider keys — their quota shows under that provider.")
         case .qwen:
-            "Qwen Code does not publish a quota Nano can read."
+            String(localized: "Qwen Code does not publish a quota Nano can read.")
         default:
-            "\(title) does not publish a quota Nano can read"
+            String(localized: "\(title) does not publish a quota Nano can read")
         }
     }
 
@@ -492,7 +492,9 @@ final class AgentStatusService: ObservableObject {
             // and instant; usage is two network calls with 20s timeouts, and
             // holding the provider rows hostage to them left the island with
             // nothing to show for the first several seconds.
-            snapshots = localScans.map(\.snapshot).sorted {
+            // Until the fetch lands, a provider keeps the numbers it had. A
+            // blank scan here flashed "not refreshed yet" on every refresh.
+            snapshots = Self.keepingUsage(localScans.map(\.snapshot), from: snapshots).sorted {
                 guard $0.isActive == $1.isActive else { return $0.isActive && !$1.isActive }
                 return AgentProviderID.allCases.firstIndex(of: $0.id)!
                     < AgentProviderID.allCases.firstIndex(of: $1.id)!
@@ -542,6 +544,29 @@ final class AgentStatusService: ObservableObject {
             activityDidChange?(snapshots.contains(where: \.isActive))
             lastRefreshedAt = Date()
             usageDidRefresh?()
+        }
+    }
+
+    /// The fresh scan, with each provider's last known usage carried over.
+    nonisolated static func keepingUsage(
+        _ scanned: [AgentProviderSnapshot],
+        from previous: [AgentProviderSnapshot]
+    ) -> [AgentProviderSnapshot] {
+        scanned.map { snapshot in
+            guard let old = previous.first(where: { $0.id == snapshot.id }), !old.usage.isEmpty
+            else { return snapshot }
+            return AgentProviderSnapshot(
+                id: snapshot.id,
+                isConfigured: snapshot.isConfigured,
+                isActive: snapshot.isActive,
+                projectName: snapshot.projectName,
+                lastActivityAt: snapshot.lastActivityAt,
+                usage: old.usage,
+                usageMessage: old.usageMessage,
+                hasQuota: old.hasQuota,
+                planName: old.planName,
+                activityDetail: snapshot.activityDetail
+            )
         }
     }
 
@@ -736,8 +761,8 @@ final class AgentStatusService: ObservableObject {
                     lastActivityAt: evidence.lastActivityAt,
                     usage: [],
                     usageMessage: usageCapableProviders.contains(provider)
-                        ? "Usage not refreshed yet"
-                        : "Usage adapter not configured",
+                        ? String(localized: "Usage not refreshed yet")
+                        : String(localized: "Usage adapter not configured"),
                     activityDetail: evidence.activityDetail
                 ),
                 activityFileURL: evidence.activityFileURL
@@ -1457,7 +1482,7 @@ final class AgentStatusService: ObservableObject {
             case .gemini: return try await GeminiUsageAdapter.fetch()
             case .cline: return try await ClineUsageAdapter.fetch()
             case .opencode: return try await OpenCodeUsageAdapter.fetch()
-            default: return .unavailable("Usage adapter not configured")
+            default: return .unavailable(String(localized: "Usage adapter not configured"))
             }
         } catch {
             return .unavailable(error.localizedDescription)

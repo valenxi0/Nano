@@ -295,7 +295,7 @@ struct IslandNotificationView: View {
         case let .level(value, muted):
             HStack(spacing: 8) {
                 ThinMeter(value: muted ? 0 : value, width: 80)
-                Text(muted ? "Off" : "\(Int((value * 100).rounded()))")
+                Text(muted ? String(localized: "Off") : "\(Int((value * 100).rounded()))")
                     .font(.system(size: 13, weight: .medium))
                     .monospacedDigit()
                     .contentTransition(.numericText())
@@ -741,20 +741,15 @@ private struct AgentNotificationCard: View {
                     .modifier(AgentNotificationRevealStage(revealed: revealed, delay: 0.06, reduceMotion: reduceMotion))
                 if attention.takesWrittenReply {
                     writtenField(
-                        "Tell \(attention.providerName) what to change",
+                        String(localized: "Tell \(attention.providerName) what to change"),
                         height: 28
                     )
                     .padding(.bottom, IslandAgentAttention.writtenReplyRowHeight - 28)
                     .disabled(outcome != nil)
                     .modifier(AgentNotificationRevealStage(revealed: revealed, delay: 0.08, reduceMotion: reduceMotion))
                 }
-                Group {
-                    Rectangle()
-                        .fill(.white.opacity(0.085))
-                        .frame(height: 1)
-                    planFooter
-                }
-                .modifier(AgentNotificationRevealStage(revealed: revealed, delay: 0.10, reduceMotion: reduceMotion))
+                planFooter
+                    .modifier(AgentNotificationRevealStage(revealed: revealed, delay: 0.10, reduceMotion: reduceMotion))
             } else {
             header
                 .modifier(AgentNotificationRevealStage(
@@ -768,13 +763,8 @@ private struct AgentNotificationCard: View {
                     delay: 0.06,
                     reduceMotion: reduceMotion
                 ))
-            if showsFooter {
-                Group {
-                    Rectangle()
-                        .fill(.white.opacity(0.085))
-                        .frame(height: 1)
-                    footer
-                }
+            if attention.showsCardFooter {
+                footer
                 .modifier(AgentNotificationRevealStage(
                     revealed: revealed,
                     delay: 0.10,
@@ -783,8 +773,8 @@ private struct AgentNotificationCard: View {
             }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.horizontal, IslandAgentAttention.cardInset)
+        .padding(.vertical, IslandAgentAttention.cardInset)
         .onChange(of: writing) { _, now in
             guard now else { return }
             // The island is not the key window until it asks; keystrokes
@@ -798,18 +788,22 @@ private struct AgentNotificationCard: View {
     }
 
     private var completionRow: some View {
-        HStack(spacing: 12) {
-            providerLogo
-            VStack(alignment: .leading, spacing: 5) {
-                Text(attention.displayHeadline).font(.system(size: 15, weight: .semibold))
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Color(red: 0.36, green: 0.82, blue: 0.5))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(attention.displayHeadline)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
                 if let notice = viewModel.agentJumpNotices[attention.requestID] {
-                    Text(notice).font(.system(size: 11)).foregroundStyle(Color.orange.opacity(0.9)).lineLimit(2)
-                } else {
-                    Text(completionSummary).font(.system(size: 11)).foregroundStyle(.white.opacity(0.6)).lineLimit(2)
+                    Text(notice).font(.system(size: 10.5)).foregroundStyle(Color.orange.opacity(0.9)).lineLimit(1)
+                } else if !completionSummary.isEmpty {
+                    Text(completionSummary).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.45)).lineLimit(1)
                 }
             }
             Spacer(minLength: 12)
-            actionButton("Review", symbol: "arrow.up.right") { viewModel.openAgentSession(attention) }
+            quietButton(String(localized: "Open"), symbol: "arrow.up.right") { viewModel.openAgentSession(attention) }
         }
         .frame(maxHeight: .infinity)
     }
@@ -818,7 +812,7 @@ private struct AgentNotificationCard: View {
     /// otherwise finish with identical cards.
     private var completionSummary: String {
         let detail = attention.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title: String? = sessionName == attention.projectName || sessionName == "Agent session"
+        let title: String? = sessionName == attention.projectName || sessionName == String(localized: "Agent session")
             ? nil : sessionName
         return [title, attention.projectName, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -835,58 +829,72 @@ private struct AgentNotificationCard: View {
         viewModel.hookBridge.pending.first { $0.id == attention.requestID }?.outcome
     }
 
+    /// One quiet line: what is happening and where, the agent at the far
+    /// side. A click on it opens the session.
     private var header: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 10) {
-                providerLogo
-                VStack(alignment: .leading, spacing: 3) {
-                    Text([attention.providerName, attention.projectName].compactMap { $0 }.joined(separator: " \u{00B7} "))
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                    Text(sessionName)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.white.opacity(0.58))
-                        .lineLimit(1)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusTint)
+                    .frame(width: 6, height: 6)
+                Text(statusText)
+                    .foregroundStyle(statusTint == .white.opacity(0.4) ? .white.opacity(0.55) : statusTint)
+                if let project = attention.projectName {
+                    Text("\u{00B7} \(project)")
+                        .foregroundStyle(.white.opacity(0.4))
                         .truncationMode(.tail)
                 }
             }
+            .font(.system(size: 11, weight: .medium))
+            .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
 
             Color.clear.frame(width: centerGap)
 
-            Group {
-                if let outcome {
-                    let tint = AgentDecisionReceipt.tint(outcome)
-                    Text(AgentDecisionReceipt.label(outcome))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 7)
-                        .frame(height: 18)
-                        .overlay(Capsule().stroke(tint.opacity(0.5), lineWidth: 0.75))
-                } else if let commandRisk {
-                    Text(commandRisk)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color(red: 1.0, green: 0.36, blue: 0.34))
-                        .padding(.horizontal, 7)
-                        .frame(height: 18)
-                        .overlay(Capsule().stroke(Color(red: 1.0, green: 0.36, blue: 0.34).opacity(0.5), lineWidth: 0.75))
-                } else {
-                    Text(attention.statusLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(attention.isFailure ? Color.red.opacity(0.85) : (attention.kind == .permission || attention.kind == .question ? Color.orange.opacity(0.9) : .white.opacity(0.64)))
-                }
+            HStack(spacing: 6) {
+                waitingCount
+                providerMark
+                Text(attention.providerName)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .lineLimit(1)
             }
-            .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .frame(height: 26)
+        .frame(height: 18)
+        .contentShape(Rectangle())
+        .onTapGesture { viewModel.openAgentSession(attention) }
+        .help(String(localized: "Open session"))
+    }
+
+    private var statusText: String {
+        if let outcome { return AgentDecisionReceipt.label(outcome) }
+        if let commandRisk { return commandRisk }
+        if attention.isFailure { return attention.statusLabel }
+        return switch attention.kind {
+        case .permission: String(localized: "Waiting for approval")
+        case .question: String(localized: "\(attention.providerName) asks")
+        default: attention.statusLabel
+        }
+    }
+
+    private var statusTint: Color {
+        if let outcome { return AgentDecisionReceipt.tint(outcome) }
+        if commandRisk != nil || attention.isFailure { return Color(red: 1.0, green: 0.4, blue: 0.38) }
+        return switch attention.kind {
+        case .permission, .question: Color(red: 1.0, green: 0.62, blue: 0.25)
+        default: .white.opacity(0.4)
+        }
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             headline
-            if let command = attention.commandPreview {
+            if !attention.previewLines.isEmpty {
+                previewBox
+                    .padding(.top, 8)
+            } else if let command = attention.commandPreview {
                 // Six lines fit. A longer command says so, rather than
                 // looking complete while its tail is out of sight.
                 let overflows = AgentApprovalCopy.wrappedLineCount(
@@ -901,39 +909,82 @@ private struct AgentNotificationCard: View {
                 }
                 .modifier(ScrollForTheRestHint(shows: overflows, inset: 5))
                 .frame(height: IslandAgentAttention.commandBoxHeight(command))
-                .background(.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(.white.opacity(0.15), lineWidth: 0.75))
-            } else if let detail = attention.displayDetail, !detail.isEmpty {
+                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.top, 8)
+            } else if let detail = attention.cardDetail {
                 Text(detail)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.55))
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
             }
-            if attention.kind == .question,
-               attention.respondsThroughBridge,
-               !attention.options.isEmpty {
+            if attention.answersInPlace {
                 choices
-                    .padding(.top, 6)
+                    .padding(.top, 10)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Room between the session header and the headline. Matches the 24
-        // that `measuredCardHeight` counts for these insets.
-        .padding(.top, 18)
-        .padding(.bottom, 6)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
         .frame(maxHeight: .infinity, alignment: .bottom)
+    }
+
+    /// The changed lines, numbered, on red and green rows.
+    private var previewBox: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(attention.previewLines.enumerated()), id: \.offset) { _, line in
+                HStack(spacing: 8) {
+                    Text(line.number.map(String.init) ?? "")
+                        .foregroundStyle(.white.opacity(0.28))
+                        .frame(width: 24, alignment: .trailing)
+                    Text(line.kind == .removed ? "\u{2212}" : line.kind == .added ? "+" : " ")
+                        .foregroundStyle(line.kind == .removed ? Color(red: 1, green: 0.45, blue: 0.42) : Color(red: 0.4, green: 0.85, blue: 0.5))
+                    Text(line.text)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 10.5, design: .monospaced))
+                .frame(height: IslandAgentAttention.previewLineHeight)
+                .padding(.horizontal, 6)
+                .background(
+                    line.kind == .removed ? Color(red: 1, green: 0.3, blue: 0.3).opacity(0.12)
+                        : line.kind == .added ? Color(red: 0.3, green: 0.85, blue: 0.4).opacity(0.1)
+                        : .clear
+                )
+            }
+            if let hidden = attention.previewHiddenSummary {
+                Text(hidden)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.35))
+                    .padding(.horizontal, 6)
+                    .frame(height: 16)
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     /// Questions show up to six lines; a longer one scrolls in place so the
     /// card never cuts it off or grows past the screen.
     @ViewBuilder
     private var headline: some View {
-        let text = Text(attention.displayHeadline)
-            .font(.system(size: 16, weight: .semibold))
+        let text: Text = if let tool = attention.toolHeadline {
+            Text(tool.tool).foregroundStyle(providerTint)
+                + Text(tool.target.isEmpty ? "" : "  \(tool.target)")
+                    .font(.system(size: IslandAgentAttention.headlineSize - 1, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.9))
+        } else {
+            Text(attention.displayHeadline)
+        }
+        let styled = text.font(.system(size: IslandAgentAttention.headlineSize, weight: .medium))
         if attention.headlineOverflows {
             ScrollView(.vertical) {
-                text
+                styled
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -942,76 +993,63 @@ private struct AgentNotificationCard: View {
             .modifier(ScrollForTheRestHint(shows: true, inset: 0))
             .frame(height: CGFloat(attention.headlineMaxLines) * IslandAgentAttention.headlineLineHeight)
         } else {
-            text
+            styled
                 .lineLimit(attention.headlineMaxLines)
                 .fixedSize(horizontal: false, vertical: true)
+                // The whole target, however the headline shortened it.
+                .help(attention.detail ?? attention.displayHeadline)
         }
     }
 
+    /// Compact rows; a tap answers at once. The key badge names the
+    /// ⌃⌥ shortcut when it works, the row number otherwise.
     private var choices: some View {
         let keyed = viewModel.optionHotkeyRequestID == attention.requestID
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 3) {
             ForEach(Array(attention.options.enumerated()), id: \.element.id) { index, option in
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        selectedOptionID = option.id
-                    }
+                    guard outcome == nil else { return }
+                    selectedOptionID = option.id
+                    viewModel.hookBridge.respond(to: attention.requestID, choice: option.id)
                 } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: selectedOptionID == option.id
-                            ? "checkmark.circle.fill"
-                            : "circle")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(selectedOptionID == option.id
-                                ? providerTint
-                                : .white.opacity(0.32))
-                            .contentTransition(.symbolEffect(.replace))
+                    HStack(spacing: 8) {
+                        Text(keyed && viewModel.optionHotkeyIndices.contains(index)
+                             ? AgentOptionHotkeys.label(forOption: index) : "\(index + 1)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.5))
+                            .frame(width: 30, height: 17)
+                            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         Text(option.label)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.9))
                             .lineLimit(2)
                         Spacer(minLength: 0)
-                        if keyed, viewModel.optionHotkeyIndices.contains(index) {
-                            Text(AgentOptionHotkeys.label(forOption: index))
-                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.4))
-                                .padding(.horizontal, 4)
-                                .frame(height: 15)
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.2), lineWidth: 0.75))
-                                .accessibilityLabel("Control Option \(index + 1)")
-                        }
                     }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, minHeight: IslandAgentAttention.choiceRowHeight, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(AgentNotificationChoiceStyle(
-                    selected: selectedOptionID == option.id,
+                    selected: selectedOptionID == option.id && outcome != nil,
                     tint: providerTint
                 ))
-                .accessibilityAddTraits(selectedOptionID == option.id ? .isSelected : [])
+                .accessibilityLabel(option.label)
+                .help(option.detail ?? option.label)
             }
             if attention.takesWrittenReply {
-                let selected = selectedOptionID == AgentHookBridge.writtenChoice
-                HStack(spacing: 9) {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "pencil.circle")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(selected ? providerTint : .white.opacity(0.32))
-                        .contentTransition(.symbolEffect(.replace))
-                    writtenInput("Type your own answer")
+                HStack(spacing: 8) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .frame(width: 30, height: 17)
+                        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    writtenInput(String(localized: "Type your own answer"))
                 }
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(selected ? providerTint.opacity(0.16) : .white.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(selected ? providerTint.opacity(0.55) : .white.opacity(0.08), lineWidth: 0.75)
-                )
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: IslandAgentAttention.choiceRowHeight, maxHeight: IslandAgentAttention.choiceRowHeight, alignment: .leading)
+                .background(.white.opacity(writing ? 0.08 : 0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(Rectangle())
                 .onTapGesture { startWriting() }
-                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -1077,69 +1115,61 @@ private struct AgentNotificationCard: View {
 
     @ViewBuilder
     private var footer: some View {
-        HStack(spacing: 7) {
-            if attention.kind == .permission && attention.respondsThroughBridge {
-                actionButton("Open session", symbol: "arrow.up.right") { viewModel.openAgentSession(attention) }
-            }
-            waitingCount
-
+        HStack(spacing: 6) {
             switch attention.kind {
             case .permission where attention.respondsThroughBridge:
                 if let outcome {
                     AgentDecisionReceipt(outcome: outcome, provider: attention.providerName, size: 11)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     if let deny = attention.options.first(where: { $0.id == 0 }) {
                         actionButton(deny.label) {
                             viewModel.hookBridge.respond(to: attention.requestID, choice: deny.id)
                         }
                     }
+                    if let always = attention.options.first(where: { $0.id == AgentHookBridge.alwaysChoice }) {
+                        actionButton(always.label) {
+                            viewModel.hookBridge.respond(to: attention.requestID, choice: always.id)
+                        }
+                        .help(always.detail ?? always.label)
+                    }
                     if let allow = attention.options.first(where: { $0.id == 1 })
                         ?? attention.options.last {
-                        actionButton(allow.label, prominent: true) {
-                            viewModel.hookBridge.respond(to: attention.requestID, choice: allow.id)
+                        if attention.needsHeldAllow {
+                            HoldToConfirmButton(title: String(localized: "Hold to allow"), tint: providerTint) {
+                                viewModel.hookBridge.respond(to: attention.requestID, choice: allow.id)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .help(String(localized: "This command can destroy work. Hold to allow it."))
+                        } else {
+                            actionButton(allow.label, prominent: true) {
+                                viewModel.hookBridge.respond(to: attention.requestID, choice: allow.id)
+                            }
                         }
                     }
                 }
 
-            case .question where attention.respondsThroughBridge:
-                actionButton("Send", prominent: true, symbol: "arrow.right") {
-                    guard let selectedOptionID else { return }
-                    if selectedOptionID == AgentHookBridge.writtenChoice {
-                        sendWritten()
-                        return
-                    }
-                    viewModel.hookBridge.respond(
-                        to: attention.requestID,
-                        choice: selectedOptionID
-                    )
-                }
-                .disabled(selectedOptionID == nil
-                    || (selectedOptionID == AgentHookBridge.writtenChoice && !hasWrittenText))
-                openButton()
-
             case .permission, .question:
                 actionButton(
-                    "Open \(attention.providerName)",
+                    String(localized: "Open \(attention.providerName)"),
                     symbol: "arrow.up.right"
                 ) {
                     viewModel.openAgentSession(attention)
                 }
 
             case .completion:
-                actionButton(attention.isFailure ? "View output" : "Review", symbol: "arrow.up.right") {
+                actionButton(attention.isFailure ? String(localized: "View output") : String(localized: "Review"), symbol: "arrow.up.right") {
                     viewModel.openAgentSession(attention)
                 }
 
             case .notification:
                 if attention.isFailure {
-                    actionButton("View output", symbol: "arrow.up.right") { viewModel.openAgentSession(attention) }
+                    actionButton(String(localized: "View output"), symbol: "arrow.up.right") { viewModel.openAgentSession(attention) }
                 }
             }
         }
-        .padding(.top, 2)
-        .frame(height: 36)
+        .padding(.top, 10)
+        .frame(height: 10 + IslandAgentAttention.buttonHeight)
     }
 
     @ViewBuilder
@@ -1163,7 +1193,23 @@ private struct AgentNotificationCard: View {
             .help("Show the next request")
             .fixedSize()
         }
-        Spacer(minLength: 4)
+    }
+
+    @ViewBuilder
+    private var providerMark: some View {
+        if let provider = attention.provider, let image = provider.brandImage {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .scaleEffect(provider.brandScale)
+                .frame(width: 12, height: 12)
+        } else {
+            Image(systemName: attention.provider?.symbol ?? "terminal.fill")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.45))
+                .frame(width: 12, height: 12)
+        }
     }
 
     @ViewBuilder
@@ -1187,7 +1233,7 @@ private struct AgentNotificationCard: View {
     private var sessionName: String {
         guard let sessionID = attention.sessionID,
               let session = viewModel.sessionStore.sessions.first(where: { $0.id == sessionID })
-        else { return attention.projectName ?? "Agent session" }
+        else { return attention.projectName ?? String(localized: "Agent session") }
         return session.displayName
     }
 
@@ -1204,7 +1250,7 @@ private struct AgentNotificationCard: View {
     private func planContent(_ plan: AgentPlanSummary) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(plan.title ?? "\(attention.providerName) has a plan")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: IslandAgentAttention.headlineSize, weight: .medium))
                 .lineLimit(1)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(plan.steps.prefix(AgentPlanSummary.visibleSteps).enumerated()), id: \.offset) { index, step in
@@ -1236,27 +1282,24 @@ private struct AgentNotificationCard: View {
     }
 
     private var planFooter: some View {
-        HStack(spacing: 7) {
-            actionButton("Open", symbol: "arrow.up.right") { viewModel.openAgentSession(attention) }
-            waitingCount
-            Spacer(minLength: 8)
+        HStack(spacing: 6) {
             if let outcome, attention.respondsThroughBridge {
                 AgentDecisionReceipt(outcome: outcome, provider: attention.providerName, size: 11)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             } else if attention.respondsThroughBridge {
                 if let deny = attention.options.first(where: { $0.id == 0 }) {
                     if hasWrittenText {
-                        actionButton("Send feedback", symbol: "arrow.up") { sendWritten() }
-                            .help("Send the plan back to \(attention.providerName) with your note")
+                        actionButton(String(localized: "Send feedback"), symbol: "arrow.up") { sendWritten() }
+                            .help(String(localized: "Send the plan back to \(attention.providerName) with your note"))
                     } else {
-                        actionButton("Keep planning") {
+                        actionButton(String(localized: "Keep planning")) {
                             viewModel.hookBridge.respond(to: attention.requestID, choice: deny.id)
                         }
-                        .help("Send the plan back to \(attention.providerName)")
+                        .help(String(localized: "Send the plan back to \(attention.providerName)"))
                     }
                 }
                 if let allow = attention.options.first(where: { $0.id == 1 }) ?? attention.options.last {
-                    actionButton("Approve plan", prominent: true) {
+                    actionButton(String(localized: "Approve plan"), prominent: true) {
                         viewModel.hookBridge.respond(to: attention.requestID, choice: allow.id)
                     }
                     // Return in the note field sends the note; it must never
@@ -1265,17 +1308,8 @@ private struct AgentNotificationCard: View {
                 }
             }
         }
-        .frame(height: 42)
-    }
-
-    private var showsFooter: Bool {
-        attention.kind != .notification || attention.isFailure
-    }
-
-    private func openButton() -> some View {
-        actionButton("Open", symbol: "arrow.up.right") {
-            viewModel.openAgentSession(attention)
-        }
+        .padding(.top, 10)
+        .frame(height: 10 + IslandAgentAttention.buttonHeight)
     }
 
     private func actionButton(
@@ -1292,9 +1326,9 @@ private struct AgentNotificationCard: View {
                         .font(.system(size: 8.5, weight: .bold))
                 }
             }
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(.system(size: 11.5, weight: .medium))
             .lineLimit(1)
-            .frame(minWidth: 40, minHeight: 30)
+            .frame(maxWidth: .infinity, minHeight: IslandAgentAttention.buttonHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(
@@ -1303,6 +1337,23 @@ private struct AgentNotificationCard: View {
                 tint: providerTint
             )
         )
+    }
+
+    /// A small text button for a one-line card.
+    private func quietButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                Image(systemName: symbol).font(.system(size: 8, weight: .bold))
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.white.opacity(0.6))
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1313,29 +1364,16 @@ private struct AgentNotificationActionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(prominent ? Color.black.opacity(0.9) : Color.white.opacity(0.9))
+            .foregroundStyle(prominent ? Color.black.opacity(0.88) : Color.white.opacity(0.85))
             .padding(.horizontal, 10)
             .background(
                 prominent
-                    ? Color(red: 0.94, green: 0.93, blue: 0.9).opacity(isEnabled ? 1 : 0.35)
-                    : Color.white.opacity(0.065),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    ? Color(red: 0.93, green: 0.93, blue: 0.92).opacity(isEnabled ? 1 : 0.35)
+                    : Color.white.opacity(configuration.isPressed ? 0.12 : 0.08),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        prominent
-                            ? Color.white.opacity(isEnabled ? 0.65 : 0.14)
-                            : .white.opacity(0.24),
-                        lineWidth: 1
-                    )
-            }
-            // Keep a 40pt desktop hit target while the visible control stays
-            // compact at 30pt.
-            .padding(.vertical, 5)
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.88 : 1)
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .opacity(configuration.isPressed && prominent ? 0.85 : 1)
             .animation(.easeOut(duration: NanoMotion.control), value: configuration.isPressed)
     }
 }
@@ -1343,29 +1381,18 @@ private struct AgentNotificationActionStyle: ButtonStyle {
 private struct AgentNotificationChoiceStyle: ButtonStyle {
     let selected: Bool
     let tint: Color
+    @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(selected ? Color.white : Color.white.opacity(0.55))
             .background(
-                selected ? tint.opacity(0.09) : Color.white.opacity(0.025),
+                selected ? tint.opacity(0.18)
+                    : Color.white.opacity(configuration.isPressed ? 0.12 : hovering ? 0.08 : 0.04),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(
-                        selected ? tint.opacity(0.38) : .white.opacity(0.065),
-                        lineWidth: 1
-                    )
-            }
-            // The visible row is 34pt high, but the desktop hit target remains
-            // 40pt so compactness does not make the answer harder to click.
-            .padding(.vertical, 3)
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .onHover { hovering = $0 }
             .animation(.easeOut(duration: NanoMotion.control), value: configuration.isPressed)
-            .animation(.easeOut(duration: NanoMotion.control), value: selected)
     }
 }
 
@@ -1676,7 +1703,7 @@ private struct UpdateNoticeCard: View {
         VStack(alignment: .leading, spacing: UpdateCardLayout.spacing) {
             header
             if sections.isEmpty {
-                Text(update.summary ?? "Your settings and permissions carry over.")
+                Text(update.summary ?? String(localized: "Your settings and permissions carry over."))
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(2)
@@ -1852,14 +1879,21 @@ private struct QuillSuggestionCard: View {
     @ObservedObject var viewModel: IslandViewModel
 
     private var question: Text {
-        let times = correction.count == 2 ? "twice" : "\(correction.count) times"
+        let twice = correction.count == 2
+        let count = correction.count
         switch correction.kind {
         case .word:
-            return Text("You changed “\(correction.spoken)” to “\(correction.written)” \(times). Write it that way from now on?")
+            return twice
+                ? Text("You changed “\(correction.spoken)” to “\(correction.written)” twice. Write it that way from now on?")
+                : Text("You changed “\(correction.spoken)” to “\(correction.written)” \(count) times. Write it that way from now on?")
         case .leaveOut:
-            return Text("You deleted “\(correction.spoken)” \(times). Leave it out from now on?")
+            return twice
+                ? Text("You deleted “\(correction.spoken)” twice. Leave it out from now on?")
+                : Text("You deleted “\(correction.spoken)” \(count) times. Leave it out from now on?")
         case .changeOfMind:
-            return Text("You said “\(correction.spoken)” and deleted what came before it \(times). Treat it as changing your mind?")
+            return twice
+                ? Text("You said “\(correction.spoken)” and deleted what came before it twice. Treat it as changing your mind?")
+                : Text("You said “\(correction.spoken)” and deleted what came before it \(count) times. Treat it as changing your mind?")
         }
     }
 
@@ -1883,9 +1917,9 @@ private struct QuillSuggestionCard: View {
             }
             HStack(spacing: 8) {
                 Spacer()
-                cardButton("Ignore") { viewModel.ignoreQuillSuggestion(correction) }
-                cardButton("Not now") { viewModel.dismissQuillSuggestion() }
-                cardButton("Remember", prominent: true) { viewModel.rememberQuillSuggestion(correction) }
+                cardButton(String(localized: "Ignore")) { viewModel.ignoreQuillSuggestion(correction) }
+                cardButton(String(localized: "Not now")) { viewModel.dismissQuillSuggestion() }
+                cardButton(String(localized: "Remember"), prominent: true) { viewModel.rememberQuillSuggestion(correction) }
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -1920,12 +1954,12 @@ private struct AgentUsageAlertCard: View {
     private var headline: String {
         let window = "\(alert.provider.title) \(alert.window.label)"
         return settings.usageDisplayMode == .used
-            ? "\(window): \(Int(used.rounded()))% used"
-            : "\(window): \(Int(alert.window.remainingPercent.rounded()))% left"
+            ? String(localized: "\(window): \(Int(used.rounded()))% used")
+            : String(localized: "\(window): \(Int(alert.window.remainingPercent.rounded()))% left")
     }
 
     private var detail: String {
-        alert.window.resetCountdown.map { "Resets in \($0)" } ?? "Close to the limit"
+        alert.window.resetCountdown.map { String(localized: "Resets in \($0)") } ?? String(localized: "Close to the limit")
     }
 
     var body: some View {
@@ -1999,9 +2033,9 @@ private struct AgentSetupCard: View {
             }
             HStack(spacing: 8) {
                 Spacer()
-                setupButton("Not now") { viewModel.dismissAgentSetup(provider) }
-                setupButton("Review…") { viewModel.reviewAgentSetup(provider) }
-                setupButton("Connect", prominent: true) { viewModel.connectAgent(provider) }
+                setupButton(String(localized: "Not now")) { viewModel.dismissAgentSetup(provider) }
+                setupButton(String(localized: "Review…")) { viewModel.reviewAgentSetup(provider) }
+                setupButton(String(localized: "Connect"), prominent: true) { viewModel.connectAgent(provider) }
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -2069,5 +2103,50 @@ private struct ScrollForTheRestHint: ViewModifier {
             }
         }
         .animation(.easeOut(duration: 0.15), value: atEnd)
+    }
+}
+
+/// Allows only after a held press, filling as it is held: a quick click or
+/// Return can't approve a command that destroys work.
+private struct HoldToConfirmButton: View {
+    let title: String
+    let tint: Color
+    let action: () -> Void
+    @State private var progress: CGFloat = 0
+    @State private var done = false
+    static let duration: Double = 1
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .medium))
+            .lineLimit(1)
+            .foregroundStyle(Color.black.opacity(0.88))
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: IslandAgentAttention.buttonHeight)
+            .background {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Color(red: 0.94, green: 0.93, blue: 0.9).opacity(0.55)
+                        Color(red: 0.94, green: 0.93, blue: 0.9)
+                            .frame(width: proxy.size.width * progress)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: Self.duration, maximumDistance: 30) {
+                guard !done else { return }
+                done = true
+                action()
+            } onPressingChanged: { pressing in
+                guard !done else { return }
+                if pressing {
+                    withAnimation(.linear(duration: Self.duration)) { progress = 1 }
+                } else {
+                    withAnimation(.easeOut(duration: 0.2)) { progress = 0 }
+                }
+            }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
     }
 }

@@ -154,25 +154,46 @@ struct AgentModuleView: View {
     /// The title gets its own line: fixed to one line at its natural width, a
     /// long prompt-derived title pushed the whole panel past the island edge.
     private func detailHeader(_ session: AgentSession) -> some View {
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
+            // State, where, and how long this turn ran on one grey line. The
+            // session's age was here; a resumed session read as months old.
             HStack(spacing: 6) {
-                AgentSessionStatusLabel(session: session, size: 11.5)
+                AgentSessionStatusLabel(session: session, size: 11)
+                HStack(spacing: 6) {
+                    if let project = session.project {
+                        Text(project.isWorktree ? "\u{00B7} \(project.name) \u{00B7} worktree" : "\u{00B7} \(project.name)")
+                            .lineLimit(1)
+                            .help(session.workingDirectory ?? project.name)
+                    }
+                    if let branch = session.gitBranch {
+                        Label(branch, systemImage: "arrow.triangle.branch")
+                            .lineLimit(1)
+                            .layoutPriority(-1)
+                    }
+                    AgentTurnRuntimeLabel(session: session, size: 11)
+                }
+                .labelStyle(NanoCompactLabelStyle())
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.45))
                 Spacer(minLength: 8)
-                AgentBrandMark(provider: session.provider, size: 12)
+                AgentBrandMark(provider: session.provider, size: 11)
                 if let model = session.model {
-                    AgentModelName(raw: model, markSize: 11.5)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.6))
+                    AgentModelName(raw: model, markSize: 11)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
+                }
+                if let fraction = session.contextFraction {
+                    contextGauge(fraction)
+                        .font(.system(size: 11))
                 }
             }
 
             Text(session.displayName)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.95))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 2)
                 .contextMenu { nameMenu(session) }
 
             if let parent = sessions.parentSession(of: session) {
@@ -186,42 +207,13 @@ struct AgentModuleView: View {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 7.5, weight: .bold))
                     }
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Self.subagentsTint)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.nanoPress)
                 .help("Open the session that started this one")
             }
-
-            HStack(spacing: 10) {
-                if let project = session.project {
-                    HStack(spacing: 4) {
-                        Text(project.name)
-                            .foregroundStyle(.white.opacity(0.7))
-                        if project.isWorktree {
-                            Text("\u{00B7} worktree")
-                        }
-                    }
-                    .lineLimit(1)
-                    .help(session.workingDirectory ?? project.name)
-                }
-                if let branch = session.gitBranch {
-                    Label(branch, systemImage: "arrow.triangle.branch")
-                        .lineLimit(1)
-                }
-                if let started = session.startedAt {
-                    Label(Self.elapsed(since: started), systemImage: "clock")
-                        .monospacedDigit()
-                }
-                Spacer(minLength: 0)
-                if let fraction = session.contextFraction {
-                    contextGauge(fraction)
-                }
-            }
-            .labelStyle(NanoCompactLabelStyle())
-            .font(.system(size: 11))
-            .foregroundStyle(.white.opacity(0.45))
         }
     }
 
@@ -309,7 +301,7 @@ struct AgentModuleView: View {
             }
 
             if turns.isEmpty, latest == nil {
-                emptyLine("Nothing recorded for this session yet")
+                emptyLine(String(localized: "Nothing recorded for this session yet"))
             }
         }
     }
@@ -391,7 +383,7 @@ struct AgentModuleView: View {
                 withAnimation(.snappy(duration: 0.22)) { showsChangedFiles.toggle() }
             } label: {
                 HStack(spacing: 6) {
-                    Text("Changed \(session.changedFiles.count) \(session.changedFiles.count == 1 ? "file" : "files")")
+                    Text(session.changedFiles.count == 1 ? String(localized: "Changed 1 file") : String(localized: "Changed \(session.changedFiles.count) files"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.6))
                     Image(systemName: "chevron.right")
@@ -408,9 +400,9 @@ struct AgentModuleView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(showsChangedFiles ? "Hide changed files" : "Show changed files")
+            .help(showsChangedFiles ? String(localized: "Hide changed files") : String(localized: "Show changed files"))
             .accessibilityLabel("Changed \(session.changedFiles.count) files")
-            .accessibilityValue(showsChangedFiles ? "Expanded" : "Collapsed")
+            .accessibilityValue(showsChangedFiles ? String(localized: "Expanded") : String(localized: "Collapsed"))
             if showsChangedFiles {
                 VStack(spacing: 4) {
                     ForEach(files, id: \.path) { file in
@@ -475,14 +467,14 @@ struct AgentModuleView: View {
             ?? session.lastAgentMessage
         return HStack(spacing: 7) {
             if AgentSessionJump.canJump(session) {
-                detailAction("Open session", symbol: "arrow.up.right") {
+                detailAction(String(localized: "Open session"), symbol: "arrow.up.right") {
                     AgentSessionJump.open(session)
                 }
                 .help("Open this session in \(AgentSessionJump.hostTitle(for: session))")
             }
             if let reply {
                 let copied = copiedReplySessionID == session.id
-                detailAction(copied ? "Copied" : "Copy reply", symbol: copied ? "checkmark" : "doc.on.doc") {
+                detailAction(copied ? String(localized: "Copied") : String(localized: "Copy reply"), symbol: copied ? "checkmark" : "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(reply, forType: .string)
                     copiedReplySessionID = session.id
@@ -494,7 +486,7 @@ struct AgentModuleView: View {
             }
             Spacer(minLength: 0)
             if !session.needsAttention {
-                detailAction("Hide", symbol: "eye.slash") { sessions.dismiss(session.id) }
+                detailAction(String(localized: "Hide"), symbol: "eye.slash") { sessions.dismiss(session.id) }
                     .help("Hide until this session is active again")
             }
         }
@@ -504,15 +496,15 @@ struct AgentModuleView: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .medium))
                 Text(label)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .medium))
             }
-            .foregroundStyle(.white.opacity(0.8))
-            .padding(.horizontal, 11)
-            .frame(height: 28)
-            .background(.white.opacity(0.07), in: Capsule())
-            .contentShape(Capsule())
+            .foregroundStyle(.white.opacity(0.6))
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+            .nanoHoverCapsule()
         }
         .buttonStyle(.nanoPress)
     }
@@ -530,7 +522,7 @@ struct AgentModuleView: View {
 
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
-                Text(done == todos.count ? "Plan complete" : "Plan")
+                Text(done == todos.count ? String(localized: "Plan complete") : String(localized: "Plan"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.6))
                 Text("\(done)/\(todos.count)")
@@ -584,7 +576,7 @@ struct AgentModuleView: View {
                 }
             }
             if hidden > 0 {
-                Text("\(hidden) more \(hidden == 1 ? "step" : "steps")")
+                Text(hidden == 1 ? String(localized: "1 more step") : String(localized: "\(hidden) more steps"))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.38))
                     .padding(.leading, 20)
@@ -601,7 +593,7 @@ struct AgentModuleView: View {
         let files = session.focusScores.sorted { $0.value > $1.value }.prefix(5).map(\.key)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text(files.isEmpty ? "Changes" : "Working in \(files.count) \(files.count == 1 ? "file" : "files")")
+                Text(files.isEmpty ? String(localized: "Changes") : files.count == 1 ? String(localized: "Working in 1 file") : String(localized: "Working in \(files.count) files"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.6))
                 Spacer(minLength: 0)
@@ -732,7 +724,7 @@ struct AgentModuleView: View {
                                 }
                             }
                         } label: {
-                            Text(isExpanded ? "Show less" : "Show \(hiddenCount) earlier")
+                            Text(isExpanded ? String(localized: "Show less") : String(localized: "Show \(hiddenCount) earlier"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.45))
                                 .padding(.leading, 20)
@@ -751,14 +743,14 @@ struct AgentModuleView: View {
     private static func activitySummary(_ entries: [AgentActivityEntry]) -> String {
         let counts = Dictionary(grouping: entries, by: \.kind).mapValues(\.count)
         var parts: [String] = []
-        if let n = counts[.edit] { parts.append("edited \(n) \(n == 1 ? "file" : "files")") }
-        if let n = counts[.read] { parts.append("read \(n)") }
-        if let n = counts[.command] { parts.append("ran \(n) \(n == 1 ? "command" : "commands")") }
-        if let n = counts[.search] { parts.append("searched \(n) \(n == 1 ? "time" : "times")") }
-        if let n = counts[.web] { parts.append("browsed \(n)") }
-        if let n = counts[.subagent] { parts.append("delegated \(n)") }
+        if let n = counts[.edit] { parts.append(n == 1 ? String(localized: "edited 1 file") : String(localized: "edited \(n) files")) }
+        if let n = counts[.read] { parts.append(String(localized: "read \(n)")) }
+        if let n = counts[.command] { parts.append(n == 1 ? String(localized: "ran 1 command") : String(localized: "ran \(n) commands")) }
+        if let n = counts[.search] { parts.append(n == 1 ? String(localized: "searched 1 time") : String(localized: "searched \(n) times")) }
+        if let n = counts[.web] { parts.append(String(localized: "browsed \(n)")) }
+        if let n = counts[.subagent] { parts.append(String(localized: "delegated \(n)")) }
         guard var sentence = parts.first.map({ _ in parts.joined(separator: ", ") }) else {
-            return "\(entries.count) steps"
+            return entries.count == 1 ? String(localized: "1 step") : String(localized: "\(entries.count) steps")
         }
         sentence = sentence.prefix(1).uppercased() + sentence.dropFirst()
         return sentence
@@ -819,7 +811,7 @@ struct AgentModuleView: View {
     private func planSection(_ session: AgentSession) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             sectionHeader(
-                "Plan",
+                String(localized: "Plan"),
                 count: nil,
                 tint: Self.planTint,
                 isOpen: isOpen("plan")
@@ -858,7 +850,7 @@ struct AgentModuleView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 sectionHeader(
-                    "Subagents",
+                    String(localized: "Subagents"),
                     count: entries.count,
                     tint: Self.subagentsTint,
                     isOpen: isOpen("subagents")
@@ -1003,24 +995,10 @@ struct AgentModuleView: View {
     /// Compact age for a feed row: "now", "4m", "2h", "3d".
     private static func ago(_ date: Date) -> String {
         let seconds = Int(Date().timeIntervalSince(date))
-        if seconds < 45 { return "now" }
+        if seconds < 45 { return String(localized: "now") }
         if seconds < 3600 { return "\(seconds / 60)m" }
         if seconds < 86_400 { return "\(seconds / 3600)h" }
         return "\(seconds / 86_400)d"
-    }
-
-    /// "2h 14m", and days once an hour count stops being readable. A session
-    /// resumed over several days was rendering as "143h 36m".
-    private static func elapsed(since start: Date) -> String {
-        let seconds = Int(Date().timeIntervalSince(start))
-        guard seconds > 0 else { return "just started" }
-        let days = seconds / 86_400
-        let hours = (seconds % 86_400) / 3600
-        let minutes = (seconds % 3600) / 60
-        if days > 0 { return "\(days)d \(hours)h" }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        if minutes > 0 { return "\(minutes)m" }
-        return "\(seconds)s"
     }
 
     // MARK: - Pending agent requests
@@ -1101,7 +1079,7 @@ struct AgentModuleView: View {
             // Full-width row: a decision that blocks an agent should not be a
             // pair of 60pt buttons tucked at the end of a line.
             if let outcome = request.outcome {
-                AgentDecisionReceipt(outcome: outcome, provider: provider?.title ?? "the agent")
+                AgentDecisionReceipt(outcome: outcome, provider: provider?.title ?? String(localized: "the agent"))
                     .frame(height: 32)
             } else {
             HStack(spacing: 8) {
@@ -1172,14 +1150,14 @@ struct AgentModuleView: View {
     /// Tokens that make a command worth a second look, and how to say so.
     /// Pattern checks only: a hint to read carefully, not a verdict.
     private static let riskRules: [(pattern: String, label: String)] = [
-        (#"(^|[\s;&|(])rm\s+(-[a-zA-Z]*[rf]|--recursive|--force)"#, "Deletes files"),
-        (#"git\s+push\s+.*(--force|-f\b)"#, "Force push"),
-        (#"git\s+(reset\s+--hard|clean\s+-[a-zA-Z]*f)"#, "Discards changes"),
-        (#"(^|[\s;&|(])sudo\s"#, "Runs as admin"),
-        (#"(curl|wget)[^|]*\|\s*(sh|bash|zsh)"#, "Pipes a download to a shell"),
-        (#"(?i)\bdrop\s+(table|database)\b"#, "Drops data"),
-        (#"(^|[\s;&|(])(mkfs|dd\s+if=|diskutil\s+erase)"#, "Erases a disk"),
-        (#"chmod\s+(-R\s+)?777"#, "Opens permissions"),
+        (#"(^|[\s;&|(])rm\s+(-[a-zA-Z]*[rf]|--recursive|--force)"#, String(localized: "Deletes files")),
+        (#"git\s+push\s+.*(--force|-f\b)"#, String(localized: "Force push")),
+        (#"git\s+(reset\s+--hard|clean\s+-[a-zA-Z]*f)"#, String(localized: "Discards changes")),
+        (#"(^|[\s;&|(])sudo\s"#, String(localized: "Runs as admin")),
+        (#"(curl|wget)[^|]*\|\s*(sh|bash|zsh)"#, String(localized: "Pipes a download to a shell")),
+        (#"(?i)\bdrop\s+(table|database)\b"#, String(localized: "Drops data")),
+        (#"(^|[\s;&|(])(mkfs|dd\s+if=|diskutil\s+erase)"#, String(localized: "Erases a disk")),
+        (#"chmod\s+(-R\s+)?777"#, String(localized: "Opens permissions")),
     ]
 
     static func risk(of request: AgentHookBridge.PendingRequest) -> String? {
@@ -1257,7 +1235,7 @@ struct AgentModuleView: View {
         case let .diff(path, removed, added, startLine):
             let first = startLine ?? 1
             VStack(alignment: .leading, spacing: 0) {
-                Text(startLine.map { "\(path) \u{00B7} line \($0)" } ?? path)
+                Text(startLine.map { String(localized: "\(path) \u{00B7} line \($0)") } ?? path)
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.4))
                     .lineLimit(1)
@@ -1377,10 +1355,10 @@ struct AgentModuleView: View {
 
     private static func foundSentence(_ names: [String]) -> String {
         switch names.count {
-        case 0: return "Your agents aren't connected"
-        case 1: return "\(names[0]) found"
-        case 2: return "\(names[0]) and \(names[1]) found"
-        default: return "\(names[0]), \(names[1]) and \(names.count - 2) more found"
+        case 0: return String(localized: "Your agents aren't connected")
+        case 1: return String(localized: "\(names[0]) found")
+        case 2: return String(localized: "\(names[0]) and \(names[1]) found")
+        default: return String(localized: "\(names[0]), \(names[1]) and \(names.count - 2) more found")
         }
     }
 
@@ -1714,7 +1692,7 @@ struct MusicModuleView: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 3) {
                         NanoMarqueeText(
-                            text: controller.nowPlaying?.title ?? controller.lastPlayed?.title ?? "Nothing playing",
+                            text: controller.nowPlaying?.title ?? controller.lastPlayed?.title ?? String(localized: "Nothing playing"),
                             fontSize: 17,
                             weight: .semibold,
                             height: 22
@@ -1735,7 +1713,7 @@ struct MusicModuleView: View {
                                 color: track.player.accentColor,
                                 isActive: track.isPlaying
                             )
-                            Text(track.isPlaying ? "Playing" : "Paused")
+                            Text(track.isPlaying ? String(localized: "Playing") : String(localized: "Paused"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(playbackTint)
                         }
@@ -1810,9 +1788,9 @@ struct MusicModuleView: View {
 
     private var mediaSubtitle: String {
         guard let first = controller.availablePlayers.first else {
-            return "Open Apple Music or Spotify"
+            return String(localized: "Open Apple Music or Spotify")
         }
-        return "Ready to control \(first.title)"
+        return String(localized: "Ready to control \(first.title)")
     }
 
 }
@@ -1859,10 +1837,10 @@ struct BatteryModuleView: View {
     }
 
     private func batteryStatus(_ battery: BatterySnapshot) -> String {
-        if battery.isCharging { return "Charging" }
-        if battery.isPluggedIn { return "Connected to power" }
-        guard let minutes = battery.timeRemainingMinutes else { return "On battery" }
-        return "\(minutes / 60)h \(minutes % 60)m remaining"
+        if battery.isCharging { return String(localized: "Charging") }
+        if battery.isPluggedIn { return String(localized: "Connected to power") }
+        guard let minutes = battery.timeRemainingMinutes else { return String(localized: "On battery") }
+        return String(localized: "\(minutes / 60)h \(minutes % 60)m remaining")
     }
 }
 
@@ -1952,7 +1930,7 @@ struct MediaProgressRow: View {
             }
             if showsTimes {
                 // Radio and other live streams have no end to count down to.
-                Text(track != nil && duration <= 0 ? "Live" : "-\(Self.label(max(duration - elapsed, 0)))")
+                Text(track != nil && duration <= 0 ? String(localized: "Live") : "-\(Self.label(max(duration - elapsed, 0)))")
             }
         }
     }
@@ -2059,10 +2037,10 @@ struct MediaIdlePill: View {
 
     var body: some View {
         if let last = controller.lastPlayed {
-            pill("Resume", symbol: "play.fill", action: controller.resumeLastPlayed)
+            pill(String(localized: "Resume"), symbol: "play.fill", action: controller.resumeLastPlayed)
                 .help("Play \(last.title) in \(last.player.title)")
         } else if let player = controller.suggestedPlayer {
-            pill("Open \(player.title)", symbol: nil) { controller.open(player) }
+            pill(String(localized: "Open \(player.title)"), symbol: nil) { controller.open(player) }
         }
     }
 
@@ -2126,7 +2104,7 @@ struct MediaArtwork: View {
         }
         .buttonStyle(.nanoPress)
         .disabled(controller.nowPlaying == nil)
-        .help(controller.nowPlaying.map { "Open \($0.player.title)" } ?? "")
+        .help(controller.nowPlaying.map { String(localized: "Open \($0.player.title)") } ?? "")
     }
 }
 
@@ -2293,13 +2271,19 @@ struct AgentSubagentCountChip: View {
         .padding(.vertical, 1.5)
         .background(AgentSessionRow.subagentTint.opacity(0.14), in: Capsule())
         .fixedSize()
-        .help(running ? "\(working) of \(total) subagents still working" : "All \(total) subagents finished")
+        .help(running ? String(localized: "\(working) of \(total) subagents still working") : String(localized: "All \(total) subagents finished"))
     }
 
     private var label: String {
-        let noun = total == 1 ? "subagent" : "subagents"
-        if running { return working == total ? "\(total) \(noun)" : "\(working)/\(total) \(noun)" }
-        return "\(total) \(noun) \u{00B7} done"
+        if running {
+            if working == total {
+                return total == 1 ? String(localized: "1 subagent") : String(localized: "\(total) subagents")
+            }
+            return total == 1
+                ? String(localized: "\(working)/1 subagent")
+                : String(localized: "\(working)/\(total) subagents")
+        }
+        return total == 1 ? String(localized: "1 subagent \u{00B7} done") : String(localized: "\(total) subagents \u{00B7} done")
     }
 }
 
@@ -2319,12 +2303,12 @@ struct AgentSessionRow: View {
         return HStack(alignment: .top, spacing: size(10, 8)) {
             // No enclosing circle: the brand marks already read as badges, and
             // ringing them just added a second shape at every row's left edge.
-            AgentBrandMark(provider: session.provider, size: size(29, 22))
+            AgentBrandMark(provider: session.provider, size: size(18, 22))
                 .opacity(session.isActive || waiting ? 1 : 0.5)
-                .frame(width: size(33, 25), height: size(33, 25))
+                .frame(width: size(22, 25), height: size(22, 25))
 
             VStack(alignment: .leading, spacing: size(3, 2)) {
-                AgentSessionTitleLabel(title: session.displayName, size: size(15, 12.5))
+                AgentSessionTitleLabel(title: session.displayName, size: size(13, 12.5))
 
                 if let parentTitle = session.parentTitle {
                     HStack(spacing: 4) {
@@ -2339,7 +2323,7 @@ struct AgentSessionRow: View {
                 }
 
                 HStack(spacing: 6) {
-                    AgentSessionStatusLabel(session: session, size: size(12, 10.5))
+                    AgentSessionStatusLabel(session: session, size: size(11, 10.5))
                     if session.subagentCount > 0 {
                         AgentSubagentCountChip(
                             working: session.subagentsWorking,
@@ -2353,8 +2337,8 @@ struct AgentSessionRow: View {
                     if let note = session.nanoDecision {
                         TimelineView(.periodic(from: note.at, by: AgentSession.decisionNoteLifetime)) { context in
                             if context.date.timeIntervalSince(note.at) < AgentSession.decisionNoteLifetime {
-                                Text("\u{00B7} \(note.allowed ? "allowed" : "denied") from Nano")
-                                    .font(.system(size: size(12, 10.5), weight: .medium))
+                                Text(note.allowed ? String(localized: "\u{00B7} allowed from Nano") : String(localized: "\u{00B7} denied from Nano"))
+                                    .font(.system(size: size(11, 10.5), weight: .medium))
                                     .foregroundStyle(AgentDecisionReceipt.tint(note.allowed ? .allowed : .denied).opacity(0.9))
                                     .lineLimit(1)
                                     .fixedSize()
@@ -2366,34 +2350,25 @@ struct AgentSessionRow: View {
                     // out of room the activity goes first, then the branch.
                     if let project = session.project {
                         Text("\u{00B7} \(project.name)")
-                            .font(.system(size: size(12, 10.5), weight: .medium))
-                            .foregroundStyle(.white.opacity(0.72))
+                            .font(.system(size: size(11, 10.5)))
+                            .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(1)
                             .help(session.workingDirectory ?? project.name)
                     }
                     if let branch = session.gitBranch {
                         Label(branch, systemImage: "arrow.triangle.branch")
-                            .font(.system(size: size(11.5, 10)))
+                            .font(.system(size: size(11, 10)))
                             .foregroundStyle(.white.opacity(0.3))
                             .lineLimit(1)
                             .layoutPriority(-1)
                     }
                     if let detail = session.statusDetail() {
                         Text("\u{00B7} \(detail)")
-                            .font(.system(size: size(12, 10.5)))
-                            .foregroundStyle(.white.opacity(0.5))
+                            .font(.system(size: size(11, 10.5)))
+                            .foregroundStyle(.white.opacity(0.4))
                             .lineLimit(1)
                             .layoutPriority(-2)
                     }
-                }
-
-                // Your last prompt, on its own dimmer line so it does not
-                // compete with the title.
-                if !compact, let prompt = session.lastUserPrompt, prompt != session.displayName {
-                    Text(prompt)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.36))
-                        .lineLimit(1)
                 }
 
                 // Plan progress, only while it is moving.
@@ -2417,7 +2392,9 @@ struct AgentSessionRow: View {
 
             if showsDetails {
                 VStack(alignment: .trailing, spacing: size(3, 2)) {
-                    if let model = session.model {
+                    // The model is named in the session's detail; the row
+                    // keeps it for a widget, where the detail is a click away.
+                    if compact, let model = session.model {
                         AgentModelName(raw: model, markSize: size(12, 10.5))
                             .font(.system(size: size(12, 10.5), weight: .medium))
                             .foregroundStyle(.white.opacity(0.6))
@@ -2437,7 +2414,7 @@ struct AgentSessionRow: View {
                             }
                             .frame(width: size(11, 9), height: size(11, 9))
                             Text("\(Int(fraction * 100))%")
-                                .font(.system(size: size(12, 10.5)))
+                                .font(.system(size: size(11, 10.5)))
                                 .foregroundStyle(fraction >= AgentSession.contextWarningFraction ? AgentModuleView.contextTint(fraction) : .white.opacity(0.5))
                                 .monospacedDigit()
                                 .contentTransition(.numericText(value: fraction))
@@ -2445,12 +2422,12 @@ struct AgentSessionRow: View {
                         }
                         .help("How full the model's context window is")
                     }
-                    AgentTurnRuntimeLabel(session: session, size: size(11.5, 10))
+                    AgentTurnRuntimeLabel(session: session, size: size(11, 10))
                 }
             }
         }
         .padding(.horizontal, size(8, 6))
-        .padding(.vertical, size(7, 5))
+        .padding(.vertical, size(6, 5))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             waiting ? Color.orange.opacity(0.08) : .clear,
@@ -2481,9 +2458,9 @@ struct AgentDecisionReceipt: View {
 
     static func label(_ outcome: AgentHookBridge.Outcome) -> String {
         switch outcome {
-        case .allowed: "Allowed"
-        case .denied: "Denied"
-        case .answeredElsewhere: "Answered elsewhere"
+        case .allowed: String(localized: "Allowed")
+        case .denied: String(localized: "Denied")
+        case .answeredElsewhere: String(localized: "Answered elsewhere")
         }
     }
 
@@ -2492,8 +2469,10 @@ struct AgentDecisionReceipt: View {
             Image(systemName: outcome == .answeredElsewhere ? "arrow.uturn.forward" : "checkmark")
                 .font(.system(size: size - 2, weight: .bold))
             Text(outcome == .answeredElsewhere
-                ? "\(provider) took its answer from somewhere else"
-                : "\(Self.label(outcome)) from Nano, sent to \(provider)")
+                ? String(localized: "\(provider) took its answer from somewhere else")
+                : outcome == .allowed
+                    ? String(localized: "Allowed from Nano, sent to \(provider)")
+                    : String(localized: "Denied from Nano, sent to \(provider)"))
                 .lineLimit(1)
         }
         .font(.system(size: size, weight: .semibold))
@@ -2525,7 +2504,8 @@ struct AgentTurnRuntimeLabel: View {
     private func label(_ text: String?, live: Bool) -> some View {
         if let text {
             HStack(spacing: 3) {
-                Image(systemName: live ? "timer" : "checkmark")
+                // A turn that died on an error didn't complete: no tick.
+                Image(systemName: live ? "timer" : session.stopError != nil ? "xmark" : "checkmark")
                     .font(.system(size: size - 2, weight: .semibold))
                 Text(text)
                     .monospacedDigit()
@@ -2533,7 +2513,7 @@ struct AgentTurnRuntimeLabel: View {
             .font(.system(size: size))
             .foregroundStyle(.white.opacity(live ? 0.55 : 0.35))
             .lineLimit(1)
-            .help(live ? "This turn has been running for \(text)" : "The last turn took \(text)")
+            .help(live ? String(localized: "This turn has been running for \(text)") : String(localized: "The last turn took \(text)"))
         }
     }
 }
@@ -2672,6 +2652,7 @@ struct AgentSessionStatusLabel: View {
         switch session.phase {
         case .needsYou: .orange
         case .working: Color(red: 0.24, green: 0.81, blue: 0.43)
+        case .done where session.stopError != nil: Color.red.opacity(0.85)
         case .done: .white.opacity(0.5)
         case .idle: .white.opacity(0.22)
         }
@@ -2681,6 +2662,7 @@ struct AgentSessionStatusLabel: View {
         switch session.phase {
         case .needsYou: Color.orange.opacity(0.95)
         case .working: .white.opacity(0.9)
+        case .done where session.stopError != nil: Color.red.opacity(0.85)
         case .done: .white.opacity(0.6)
         case .idle: .white.opacity(0.4)
         }
@@ -2877,27 +2859,19 @@ struct AgentUsagePill: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        AgentBrandMark(provider: snapshot.id, size: 20)
-
-                        // What the quota beside it is a quota of. Only the
-                        // providers whose usage API reports a plan have one.
-                        if let plan {
-                            Text(plan)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.5))
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
+                        // The plan is named on hover; the strip keeps to
+                        // the limits.
+                        AgentBrandMark(provider: snapshot.id, size: 14)
 
                         if snapshot.usage.isEmpty {
-                            Text(snapshot.usageMessage ?? "Usage unavailable")
+                            Text(snapshot.usageMessage ?? String(localized: "Usage unavailable"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.white.opacity(0.45))
                                 .lineLimit(1)
                         }
 
                         ForEach(Array(Self.ordered(snapshot.usage).prefix(3).enumerated()), id: \.element.id) { position, usage in
-                            if position > 0 || plan != nil {
+                            if position > 0 {
                                 Text("·")
                                     .font(.system(size: 12))
                                     .foregroundStyle(.white.opacity(0.25))
@@ -2965,7 +2939,7 @@ struct AgentUsagePill: View {
                     service.refresh()
                 } label: {
                     if service.isRefreshing {
-                        NanoLoadingRing(size: 11, label: "Refreshing agents")
+                        NanoLoadingRing(size: 11, label: String(localized: "Refreshing agents"))
                     } else {
                         Image(systemName: "arrow.clockwise").font(.system(size: 10))
                     }
@@ -3018,18 +2992,18 @@ struct AgentUsagePill: View {
         usage: [NanoUsageWindow],
         message: String?
     ) -> String {
-        var text = plan.map { "\(provider.title) \($0) plan" } ?? provider.title
+        var text = plan.map { String(localized: "\(provider.title) \($0) plan") } ?? provider.title
         // With numbers on screen the message is their age ("3h ago") during
         // a cool-off; leaving it out made old numbers look live.
-        if let message, !message.isEmpty, message != "now" { text += ". \(message)" }
+        if let message, !message.isEmpty, message != "now", message != String(localized: "now") { text += ". \(message)" }
         let resets = ordered(usage).compactMap { window in
-            window.resetCountdown.map { "\(canonicalLabel(window)) in \($0)" }
+            window.resetCountdown.map { String(localized: "\(canonicalLabel(window)) in \($0)") }
         }
-        if !resets.isEmpty { text += ". Resets: " + resets.joined(separator: ", ") }
+        if !resets.isEmpty { text += String(localized: ". Resets: \(resets.joined(separator: ", "))") }
         if usage.contains(where: { $0.id == "cursor.models" || $0.id == "cursor.other" }) {
-            text += ". Cursor Models are Composer and Grok. Other Models are Claude, Codex, and the rest. Both reset monthly"
+            text += String(localized: ". Cursor Models are Composer and Grok. Other Models are Claude, Codex, and the rest. Both reset monthly")
         }
-        if cycles { text += " \u{00B7} click for the next agent" }
+        if cycles { text += String(localized: " \u{00B7} click for the next agent") }
         return text
     }
 
@@ -3062,9 +3036,9 @@ struct AgentUsagePill: View {
     /// its duration. A provider's own feature name is kept when it has one.
     static func canonicalLabel(_ window: NanoUsageWindow) -> String {
         let seconds = span(of: window)
-        guard seconds != .max else { return window.label }
+        guard seconds != .max else { return NanoUsageFormat.localizedLabel(window.label) }
 
-        let duration = NanoUsageFormat.windowLabel(seconds: seconds)
+        let duration = NanoUsageFormat.localizedWindowLabel(seconds: seconds)
         guard let feature = featureName(in: window.label) else { return duration }
         return "\(feature) \(duration)"
     }
@@ -3142,7 +3116,7 @@ struct AgentUsagePill: View {
     private static func short(_ label: String) -> String {
         switch label {
         case "Cursor Models": return "Cursor"
-        case "Other Models": return "Other"
+        case "Other Models", String(localized: "Other Models"): return String(localized: "Other")
         default: break
         }
         guard label.count > 12 else { return label }
@@ -3189,7 +3163,7 @@ struct AgentTokenSummary: View {
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.42))
             } else if ledger.isScanning {
-                NanoLoadingRing(size: 11, label: "Counting tokens")
+                NanoLoadingRing(size: 11, label: String(localized: "Counting tokens"))
             }
 
             // The range governs every figure to its left, so it reads as a
@@ -3272,7 +3246,7 @@ struct AgentTokenSummary: View {
                 Text("Partial")
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.white.opacity(0.42))
-                    .help("API cost estimate excludes models without a published price: " + totals.unpricedModels.sorted().joined(separator: ", "))
+                    .help(String(localized: "API cost estimate excludes models without a published price: \(totals.unpricedModels.sorted().joined(separator: ", "))"))
                     .padding(.leading, 1)
             }
         }
@@ -3343,11 +3317,11 @@ struct AgentTokenSummary: View {
         }
         if providers.count > 1 {
             lines.append(
-                "All \(AgentModuleView.compact(counts.total)) · \(AgentModuleView.money(costNanos))"
+                String(localized: "All \(AgentModuleView.compact(counts.total)) · \(AgentModuleView.money(costNanos))")
             )
         }
         return lines.joined(separator: "\n")
-            + "\nPriced at list API rates \u{2014} your plans already cover this."
+            + "\n" + String(localized: "Priced at list API rates \u{2014} your plans already cover this.")
     }
 }
 
@@ -3478,8 +3452,7 @@ struct AgentUsageDetailView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.yellow.opacity(0.75))
                     .help(
-                        "No published rate for \(names.joined(separator: ", ")). "
-                            + "Their tokens are counted, but not their cost, rather than guessing."
+                        String(localized: "No published rate for \(names.joined(separator: ", ")). Their tokens are counted, but not their cost, rather than guessing.")
                     )
             }
         }
@@ -3598,7 +3571,7 @@ struct AgentUsageDetailView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text("\(models.count) \(models.count == 1 ? "model" : "models")")
+                    Text(models.count == 1 ? String(localized: "1 model") : String(localized: "\(models.count) models"))
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.4))
                     if expandable {
@@ -3708,7 +3681,7 @@ struct AgentUsageDetailView: View {
             }
             .foregroundStyle(.white)
             .monospacedDigit()
-            .help(partial ? "Includes unpriced models" : "")
+            .help(partial ? String(localized: "Includes unpriced models") : "")
         }
     }
 
@@ -3805,7 +3778,7 @@ struct ExpandableAgentReply: View {
                     .lineLimit(Self.collapsedLines)
             }
             if Self.hasMore(excerpt: excerpt, full: full) {
-                Button(expanded ? "Show less" : "Show more") {
+                Button(expanded ? String(localized: "Show less") : String(localized: "Show more")) {
                     withAnimation(.snappy(duration: 0.22)) { expanded.toggle() }
                 }
                 .buttonStyle(.plain)

@@ -1,8 +1,10 @@
+import AppKit
 import SwiftUI
 
 /// Agent sounds and usage alerts on the Agents settings page.
 struct AgentAlertSettingsSections: View {
     @ObservedObject var settings: NanoSettings
+    @AppStorage(AgentDecisionLog.defaultsKey) private var logsDecisions = true
 
     var body: some View {
         SettingsSection("Alerts", footer: "Cards show either way.") {
@@ -30,5 +32,25 @@ struct AgentAlertSettingsSections: View {
             }
             .disabled(!settings.agentAlerts.usageAlertsEnabled)
         }
+
+        SettingsSection("Decision log", footer: "Stays on this Mac. Commands are cut at 200 characters.") {
+            SettingsToggleRow(
+                "Keep a log of approvals",
+                subtitle: "Every allow and deny you give from Nano, one line each.",
+                isOn: $logsDecisions
+            )
+            SettingsRow("Log file") {
+                Button("Show in Finder") {
+                    let file = AgentDecisionLog.file
+                    if FileManager.default.fileExists(atPath: file.path) {
+                        NSWorkspace.shared.activateFileViewerSelecting([file])
+                    } else {
+                        NSWorkspace.shared.open(file.deletingLastPathComponent())
+                    }
+                }
+                .controlSize(.small)
+            }
+        }
+        .settingsAnchor("agents.alerts.log")
     }
 }

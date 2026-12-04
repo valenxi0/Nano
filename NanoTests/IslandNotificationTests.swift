@@ -481,7 +481,7 @@ final class IslandNotificationTests: XCTestCase {
         let update = agentRequest(id: "update", kind: .notification, sessionID: "session-1")
         XCTAssertEqual(completion.duration, 6)
         XCTAssertEqual(update.duration, 6)
-        XCTAssertEqual(completion.contentSize.height, 86)
+        XCTAssertEqual(completion.contentSize.height, 56)
     }
 
     func testProviderNeedsInputNotificationStaysUntilTheUserActs() {
@@ -590,8 +590,9 @@ final class IslandNotificationTests: XCTestCase {
         XCTAssertFalse(passive.respondsThroughBridge)
 
         XCTAssertEqual(question.statusLabel, "Needs you")
-        // At least the old fixed height, and tall enough for the measured text.
-        XCTAssertEqual(question.cardHeight, max(206, question.measuredCardHeight))
+        // Measured: the rows are the answer, with no footer under them.
+        XCTAssertEqual(question.cardHeight, question.measuredCardHeight)
+        XCTAssertFalse(question.showsCardFooter)
         XCTAssertEqual(question.options.map(\.label), ["Exact session", "Project"])
         XCTAssertEqual(claudeQuestion.contentSize.width, 640)
     }
@@ -609,7 +610,7 @@ final class IslandNotificationTests: XCTestCase {
         )
 
         let attention = IslandAgentAttention(request)
-        XCTAssertEqual(attention.cardHeight, max(126 + 4 * 40, attention.measuredCardHeight))
+        XCTAssertEqual(attention.cardHeight, attention.measuredCardHeight)
         XCTAssertGreaterThan(attention.cardHeight, IslandAgentAttention(AgentHookBridge.PendingRequest(
             id: "two-options", source: "claude", kind: .question, title: "Choose a route",
             detail: "Pick one option.", options: (0..<2).map { .init(id: $0, label: "Option \($0 + 1)") },
@@ -626,7 +627,7 @@ final class IslandNotificationTests: XCTestCase {
         let plain = IslandAgentAttention(question)
         question.takesWrittenReply = true
         let written = IslandAgentAttention(question)
-        XCTAssertEqual(written.measuredCardHeight, plain.measuredCardHeight + IslandAgentAttention.writtenReplyRowHeight + 4)
+        XCTAssertEqual(written.measuredCardHeight, plain.measuredCardHeight + IslandAgentAttention.choiceRowHeight + 3)
         XCTAssertGreaterThan(written.cardHeight, plain.cardHeight)
 
         var plan = AgentHookBridge.PendingRequest(
@@ -2088,5 +2089,12 @@ final class AgentQuestionHeadlineTests: XCTestCase {
     func testApprovalHeadlinesKeepTwoLines() {
         XCTAssertEqual(question("x", kind: .permission).headlineMaxLines, 2)
         XCTAssertEqual(question("x").headlineMaxLines, IslandAgentAttention.questionHeadlineVisibleLines)
+    }
+
+    func testShortPathNeverHidesWhereAnActionGoes() {
+        XCTAssertEqual(IslandAgentAttention.shortPath("/Users/me/projects/app/src/auth/middleware.ts"), "\u{2026}/src/auth/middleware.ts")
+        XCTAssertEqual(IslandAgentAttention.shortPath("/Users/me/app/../../etc/sudoers"), "/Users/me/app/../../etc/sudoers")
+        XCTAssertEqual(IslandAgentAttention.shortPath("https://evil.example.com/a/b/c/d"), "https://evil.example.com/a/b/c/d")
+        XCTAssertEqual(IslandAgentAttention.shortPath("~/x/y/z/w"), "~/x/y/z/w")
     }
 }

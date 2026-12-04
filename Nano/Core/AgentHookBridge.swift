@@ -27,6 +27,9 @@ final class AgentHookBridge: ObservableObject {
     struct Option: Identifiable, Equatable, Sendable {
         let id: Int
         let label: String
+        /// Spelled out on hover: what a short label like "Don't ask again"
+        /// actually allows.
+        var detail: String? = nil
     }
 
     struct PendingRequest: Identifiable, Equatable, Sendable {
@@ -35,7 +38,7 @@ final class AgentHookBridge: ObservableObject {
         let kind: RequestKind
         let title: String
         let detail: String?
-        let options: [Option]
+        var options: [Option]
         let sessionID: String?
         let receivedAt: Date
         /// True only when this card owns a blocked hook continuation that Nano
@@ -50,6 +53,9 @@ final class AgentHookBridge: ObservableObject {
         /// The card can send written text instead of one of its options: an
         /// answer of the user's own to a question, or what to change in a plan.
         var takesWrittenReply = false
+        /// For a completion card: the turn ended on this error instead of
+        /// finishing (`StopFailure`'s `error`).
+        var stopError: String?
         /// Set once the card has been answered. The card stays up briefly
         /// to say so; a card that vanishes on the tap looks like it did
         /// nothing, and the host's own prompt may still be on screen.
@@ -212,6 +218,9 @@ final class AgentHookBridge: ObservableObject {
         var turnStartedAt: Date? = nil
         /// When a turn-end hook last arrived. Cleared as soon as work resumes.
         var finishedAt: Date? = nil
+        /// Why the last turn ended early (`StopFailure`'s `error`, e.g.
+        /// `rate_limit`). Nil for a turn that finished normally.
+        var stopError: String? = nil
         /// The session that delegated this one, when it is a subagent run as
         /// a session of its own. Its row folds into the parent's.
         var parentSessionID: String? = nil
@@ -271,6 +280,9 @@ final class AgentHookBridge: ObservableObject {
     private var waiters: [String: CheckedContinuation<Int?, Never>] = [:]
     /// Text sent with `reply(to:text:)`, read once the request's waiter resumes.
     private var writtenReplies: [String: String] = [:]
+    /// Claude's own "don't ask again" rules for a permission card, handed
+    /// back unchanged when the user picks that option.
+    private var permissionSuggestions: [String: [[String: Any]]] = [:]
     private var waiterExpiryTasks: [String: Task<Void, Never>] = [:]
     /// Requests whose hook died unanswered, so `decision(for:)` can tell a
     /// retraction from a dismissal.
@@ -564,7 +576,7 @@ final class AgentHookBridge: ObservableObject {
 
         switch name {
         case "PermissionRequest":
-            let tool = event["tool_name"] as? String ?? "an action"
+            let tool = event["tool_name"] as? String ?? String(localized: "an action")
             let input = event["tool_input"] as? [String: Any] ?? [:]
             let target = (input["file_path"] as? String)
                 ?? (input["path"] as? String)
@@ -590,10 +602,10 @@ final class AgentHookBridge: ObservableObject {
                 kind: .permission,
                 title: answerable
                     ? tool
-                    : "\(AgentProviderID(rawValue: source.lowercased())?.title ?? "The agent") needs approval for \(tool)",
+                    : String(localized: "\(AgentProviderID(rawValue: source.lowercased())?.title ?? String(localized: "The agent")) needs approval for \(tool)"),
                 detail: target,
                 options: answerable
-                    ? [Option(id: 0, label: "Deny"), Option(id: 1, label: "Allow once")]
+                    ? [Option(id: 0, label: String(localized: "Deny")), Option(id: 1, label: String(localized: "Allow once"))]
                     : [],
                 sessionID: sessionID,
                 receivedAt: Date(),
@@ -604,6 +616,17 @@ final class AgentHookBridge: ObservableObject {
                         ?? (event["workspaceRoot"] as? String)
                 )
             )
+
+            // Claude offers the same "don't ask again" scope its terminal
+            // prompt has. A destructive command never gets it.
+            let suggestions = AgentPermissionScope.usable(event["permission_suggestions"])
+            if answerable, adapter?.decisionEncoding == .hookSpecificOutput,
+               !suggestions.isEmpty, tool != "ExitPlanMode",
+               !AgentCommandRisk.isDestructive(input["command"] as? String ?? ""),
+               let scope = AgentPermissionScope.describe(suggestions) {
+                request.options.append(Option(id: Self.alwaysChoice, label: scope.label, detail: scope.detail))
+                permissionSuggestions[request.id] = suggestions
+            }
 
             // Claude hands a denied plan's message to the model, so it can
             // keep planning with what the user wants changed.
@@ -622,13 +645,23 @@ final class AgentHookBridge: ObservableObject {
                 return nil
             }
 
-            guard let choice = await decision(for: request, hookPIDs: hookPIDs) else { return nil }
+            let choice = await decision(for: request, hookPIDs: hookPIDs)
+            let suggested = permissionSuggestions.removeValue(forKey: request.id)
+            guard let choice else { return nil }
             let note = writtenReplies.removeValue(forKey: request.id)
+            let allowed = choice == 1 || choice == Self.alwaysChoice
+            AgentDecisionLog.record(
+                provider: source, tool: tool,
+                target: request.detail ?? "",
+                decision: allowed ? "allow" : "deny",
+                scope: choice == Self.alwaysChoice ? AgentPermissionScope.describe(suggested ?? [])?.detail : nil
+            )
             guard let response = adapter?.permissionResponse(
-                allowed: choice == 1,
-                message: choice == 1 ? nil : note,
+                allowed: allowed,
+                message: allowed ? nil : note,
                 // Claude's plan approval needs the plan handed back with it.
-                updatedInput: tool == "ExitPlanMode" ? input : nil
+                updatedInput: tool == "ExitPlanMode" ? input : nil,
+                updatedPermissions: choice == Self.alwaysChoice ? suggested : nil
             ) else {
                 return nil
             }
@@ -665,7 +698,9 @@ final class AgentHookBridge: ObservableObject {
                 kind: .question,
                 title: parsed.question,
                 detail: parsed.header,
-                options: parsed.options.enumerated().map { Option(id: $0.offset, label: $0.element) },
+                options: parsed.options.enumerated().map {
+                    Option(id: $0.offset, label: $0.element, detail: Self.optionDescription($0.element, in: input))
+                },
                 sessionID: sessionID,
                 receivedAt: Date(),
                 projectName: AgentSession.projectLabel(directory: event["cwd"] as? String)
@@ -729,10 +764,10 @@ final class AgentHookBridge: ObservableObject {
     ) -> PendingRequest {
         let questions = input["questions"] as? [[String: Any]] ?? []
         let first = questions.first?["question"] as? String
-        let agent = AgentProviderID(rawValue: source.lowercased())?.title ?? "The agent"
+        let agent = AgentProviderID(rawValue: source.lowercased())?.title ?? String(localized: "The agent")
         let title = questions.count > 1
-            ? "\(agent) has \(questions.count) questions for you"
-            : (first ?? "\(agent) has a question for you")
+            ? String(localized: "\(agent) has \(questions.count) questions for you")
+            : (first ?? String(localized: "\(agent) has a question for you"))
         return PendingRequest(
             id: "question:\(sessionID ?? "unknown")",
             source: source,
@@ -763,6 +798,15 @@ final class AgentHookBridge: ObservableObject {
         return (question, item["header"] as? String, options)
     }
 
+    /// The agent's own explanation of one option, shown on hover so the
+    /// row stays one line.
+    nonisolated static func optionDescription(_ label: String, in input: [String: Any]) -> String? {
+        let options = (input["questions"] as? [[String: Any]])?.first?["options"] as? [[String: Any]] ?? []
+        let description = options.first { $0["label"] as? String == label }?["description"] as? String
+        let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Claude's Notification hook is an alert channel, not a decision channel.
     /// Preserve the reason so Nano can keep actionable alerts open without
     /// pretending their buttons can answer a hook that accepts no response.
@@ -783,10 +827,10 @@ final class AgentHookBridge: ObservableObject {
         default: .notification
         }
         let fallback = switch kind {
-        case .permission: "Agent needs approval"
-        case .question: "Agent is waiting for you"
-        case .completion: "Agent finished"
-        case .notification: "Agent update"
+        case .permission: String(localized: "Agent needs approval")
+        case .question: String(localized: "Agent is waiting for you")
+        case .completion: String(localized: "Agent finished")
+        case .notification: String(localized: "Agent update")
         }
         return PendingRequest(
             id: "notification:\(sessionID ?? "unknown"):\(type)",
@@ -927,6 +971,7 @@ final class AgentHookBridge: ObservableObject {
             let wasWorking = state.isWorking
             state.isWorking = false
             state.finishedAt = now
+            state.stopError = name == "StopFailure" ? Self.stopError(from: event) : nil
             finishedTurn = wasWorking
         case "AfterAgentResponse":
             // Cursor emits one of these per assistant message, including the
@@ -961,7 +1006,10 @@ final class AgentHookBridge: ObservableObject {
             break
         }
 
-        if state.isWorking { state.finishedAt = nil }
+        if state.isWorking {
+            state.finishedAt = nil
+            state.stopError = nil
+        }
         sessionStates[sessionID] = state
 
         // A machine left running for days would otherwise accumulate these.
@@ -1000,6 +1048,14 @@ final class AgentHookBridge: ObservableObject {
             didSignalActivity?(.turnEnded)
             if announce { didFinishTurn?(sessionID) }
         }
+    }
+
+    /// `StopFailure` names its cause in `error`; older builds used
+    /// `error_type`. Anything unnamed still counts as a failure.
+    nonisolated static func stopError(from event: [String: Any]) -> String {
+        let raw = (event["error"] as? String) ?? (event["error_type"] as? String) ?? ""
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "unknown" : trimmed
     }
 
     // MARK: - Subagent sessions
@@ -1370,7 +1426,7 @@ final class AgentHookBridge: ObservableObject {
         let retracted = retractedByAgent.remove(request.id) != nil
         let outcome: Outcome?
         switch (request.kind, choice) {
-        case (.permission, 1): outcome = .allowed
+        case (.permission, 1), (.permission, Self.alwaysChoice): outcome = .allowed
         case (.permission, 0): outcome = .denied
         case (.permission, nil) where retracted: outcome = .answeredElsewhere
         default: outcome = nil
@@ -1424,6 +1480,8 @@ final class AgentHookBridge: ObservableObject {
 
     /// The choice a written answer resumes a question with; no option has it.
     nonisolated static let writtenChoice = -1
+    /// A permission card's "don't ask again": allow, and keep Claude's rule.
+    nonisolated static let alwaysChoice = 2
 
     // MARK: - Waits only the agent's window can answer
 
@@ -2439,46 +2497,75 @@ final class AgentHookBridge: ObservableObject {
 enum AgentApprovalCopy {
     /// "Claude wants to run a command", "… edit main.swift", "… use Slackbot: post message".
     static func headline(provider: String, tool: String, preview: AgentHookBridge.Preview) -> String {
-        "\(provider) \(action(tool: tool, preview: preview))"
+        switch action(tool: tool, preview: preview) {
+        case .runCommand: String(localized: "\(provider) wants to run a command")
+        case let .write(path): String(localized: "\(provider) wants to write \(path)")
+        case let .edit(path): String(localized: "\(provider) wants to edit \(path)")
+        case .approvePlan: String(localized: "\(provider) wants you to approve a plan")
+        case .changeFiles: String(localized: "\(provider) wants to change files")
+        case .readFile: String(localized: "\(provider) wants to read a file")
+        case .searchFiles: String(localized: "\(provider) wants to search files")
+        case .openWebPage: String(localized: "\(provider) wants to open a web page")
+        case .searchWeb: String(localized: "\(provider) wants to search the web")
+        case .startSubagent: String(localized: "\(provider) wants to start a subagent")
+        case let .use(name): String(localized: "\(provider) wants to use \(name)")
+        }
     }
 
     /// The headline without the provider: "Wants to run a command".
     static func shortHeadline(tool: String, preview: AgentHookBridge.Preview) -> String {
-        let text = action(tool: tool, preview: preview)
-        return text.prefix(1).uppercased() + text.dropFirst()
+        switch action(tool: tool, preview: preview) {
+        case .runCommand: String(localized: "Wants to run a command")
+        case let .write(path): String(localized: "Wants to write \(path)")
+        case let .edit(path): String(localized: "Wants to edit \(path)")
+        case .approvePlan: String(localized: "Wants you to approve a plan")
+        case .changeFiles: String(localized: "Wants to change files")
+        case .readFile: String(localized: "Wants to read a file")
+        case .searchFiles: String(localized: "Wants to search files")
+        case .openWebPage: String(localized: "Wants to open a web page")
+        case .searchWeb: String(localized: "Wants to search the web")
+        case .startSubagent: String(localized: "Wants to start a subagent")
+        case let .use(name): String(localized: "Wants to use \(name)")
+        }
     }
 
-    private static func action(tool: String, preview: AgentHookBridge.Preview) -> String {
+    private enum Action {
+        case runCommand, approvePlan, changeFiles, readFile, searchFiles
+        case openWebPage, searchWeb, startSubagent
+        case write(String), edit(String), use(String)
+    }
+
+    private static func action(tool: String, preview: AgentHookBridge.Preview) -> Action {
         switch preview {
         case .command where isShell(tool):
-            return "wants to run a command"
+            return .runCommand
         case let .diff(path, removed, _, _):
             let writes = ["write", "create"].contains(tool.lowercased()) && removed.isEmpty
-            return "wants to \(writes ? "write" : "edit") \(path)"
+            return writes ? .write(path) : .edit(path)
         case .plan:
-            return "wants you to approve a plan"
+            return .approvePlan
         default:
             break
         }
         switch tool.lowercased() {
         case "bash", "shell", "terminal", "exec", "exec_command", "shell_command":
-            return "wants to run a command"
+            return .runCommand
         case "edit", "multiedit", "write", "apply_patch", "notebookedit":
-            return "wants to change files"
+            return .changeFiles
         case "read", "view":
-            return "wants to read a file"
+            return .readFile
         case "glob", "grep", "ls", "search":
-            return "wants to search files"
+            return .searchFiles
         case "webfetch", "web_fetch":
-            return "wants to open a web page"
+            return .openWebPage
         case "websearch", "web_search":
-            return "wants to search the web"
+            return .searchWeb
         case "task", "agent":
-            return "wants to start a subagent"
+            return .startSubagent
         case "exitplanmode":
-            return "wants you to approve a plan"
+            return .approvePlan
         default:
-            return "wants to use \(toolName(tool))"
+            return .use(toolName(tool))
         }
     }
 
@@ -2508,20 +2595,22 @@ enum AgentApprovalCopy {
     static func optionLabel(_ option: AgentHookBridge.Option, preview: AgentHookBridge.Preview) -> String {
         guard case .plan = preview else { return option.label }
         switch option.id {
-        case 1: return "Approve plan"
-        case 0: return "Keep planning"
+        case 1: return String(localized: "Approve plan")
+        case 0: return String(localized: "Keep planning")
         default: return option.label
         }
     }
 
     /// "2 lines added, 1 removed": what the edit tries to change.
     static func diffSummary(removed: Int, added: Int) -> String? {
-        func lines(_ count: Int) -> String { count == 1 ? "1 line" : "\(count) lines" }
         switch (added, removed) {
         case (0, 0): return nil
-        case (_, 0): return "\(lines(added)) added"
-        case (0, _): return "\(lines(removed)) removed"
-        default: return "\(lines(added)) added, \(removed) removed"
+        case (_, 0): return added == 1 ? String(localized: "1 line added") : String(localized: "\(added) lines added")
+        case (0, _): return removed == 1 ? String(localized: "1 line removed") : String(localized: "\(removed) lines removed")
+        default:
+            return added == 1
+                ? String(localized: "1 line added, \(removed) removed")
+                : String(localized: "\(added) lines added, \(removed) removed")
         }
     }
 
@@ -2942,4 +3031,370 @@ private final class HookSocketServer: @unchecked Sendable {
 /// Carries the async result back to the blocked socket thread.
 private final class ResponseBox: @unchecked Sendable {
     var value: Data?
+}
+
+
+/// Claude's `permission_suggestions`: the rules its own prompt offers with
+/// "Yes, and don't ask again". Each one is rebuilt from fields checked here,
+/// never passed through as received, and only the narrow kinds survive: a
+/// rule with content (a bare `Bash` would allow every command), edits for
+/// one session, or a folder. Mode switches past acceptEdits, deny rules,
+/// rules that could match a destructive command, and unknown destinations
+/// are dropped.
+enum AgentPermissionScope {
+    private static let destinations: Set<String> = ["session", "localSettings", "projectSettings"]
+    /// Tools a rule may name. Anything else, including unknown spellings,
+    /// gets no "don't ask again".
+    private static let tools: Set<String> = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Glob", "Grep", "WebFetch"]
+    /// Programs a `prefix:*` rule must not start with: they run other code,
+    /// or a later argument can make them destroy work.
+    private static let unsafePrefixPrograms: Set<String> = [
+        "sh", "bash", "zsh", "dash", "fish", "ksh", "env", "command", "builtin", "exec", "eval", "source", ".",
+        "xargs", "parallel", "time", "nice", "nohup", "timeout", "gtimeout", "caffeinate", "sudo", "doas", "su",
+        "python", "python3", "node", "ruby", "perl", "php", "osascript", "deno", "bun", "npx", "bunx",
+        "rm", "rmdir", "mv", "cp", "dd", "chmod", "chown", "chgrp", "find", "truncate", "shred", "diskutil",
+        "curl", "wget", "ssh", "scp", "rsync", "kill", "killall", "pkill", "launchctl", "defaults",
+    ]
+    private static let unsafeGitSubcommands: Set<String> = ["push", "reset", "clean", "branch", "checkout", "restore", "rebase", "filter-branch", "gc", "reflog", "update-ref", "config"]
+
+    static func usable(_ raw: Any?) -> [[String: Any]] {
+        guard let list = raw as? [[String: Any]] else { return [] }
+        return list.compactMap(rebuilt)
+    }
+
+    private static func rebuilt(_ suggestion: [String: Any]) -> [String: Any]? {
+        guard let destination = suggestion["destination"] as? String, destinations.contains(destination) else {
+            return nil
+        }
+        switch suggestion["type"] as? String {
+        case "addRules":
+            guard suggestion["behavior"] as? String == "allow",
+                  let raw = suggestion["rules"] as? [[String: Any]], !raw.isEmpty
+            else { return nil }
+            var rules: [[String: String]] = []
+            for rule in raw {
+                guard let tool = rule["toolName"] as? String, tools.contains(tool),
+                      let content = (rule["ruleContent"] as? String)?.trimmingCharacters(in: .whitespaces),
+                      !content.isEmpty
+                else { return nil }
+                if tool == "Bash" {
+                    guard safeCommandRule(content) else { return nil }
+                } else {
+                    guard safePathOrDomainRule(content) else { return nil }
+                }
+                rules.append(["toolName": tool, "ruleContent": content])
+            }
+            return ["type": "addRules", "behavior": "allow", "destination": destination, "rules": rules]
+        case "setMode":
+            guard suggestion["mode"] as? String == "acceptEdits", destination == "session" else { return nil }
+            return ["type": "setMode", "mode": "acceptEdits", "destination": "session"]
+        case "addDirectories":
+            guard let raw = suggestion["directories"] as? [String], !raw.isEmpty else { return nil }
+            var folders: [String] = []
+            for folder in raw {
+                guard let safe = safeFolder(folder) else { return nil }
+                folders.append(safe)
+            }
+            return ["type": "addDirectories", "directories": folders, "destination": destination]
+        default:
+            return nil
+        }
+    }
+
+    /// `npm test` or `npm run:*`: a plain command whose program can't run
+    /// other code or destroy work whatever follows it.
+    static func safeCommandRule(_ content: String) -> Bool {
+        let prefix = content.hasSuffix(":*") ? String(content.dropLast(2)) : content
+        guard !prefix.isEmpty, !prefix.contains("*"), !prefix.contains("$"),
+              !AgentCommandRisk.isDestructive(prefix)
+        else { return false }
+        let words = prefix.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let program = words.first,
+              program.allSatisfy({ $0.isLetter || $0.isNumber || "-_.".contains($0) }),
+              !unsafePrefixPrograms.contains(program.lowercased())
+        else { return false }
+        if program == "git" {
+            guard let sub = words.dropFirst().first(where: { !$0.hasPrefix("-") }),
+                  !unsafeGitSubcommands.contains(sub)
+            else { return false }
+        }
+        // An exact command matches only itself. A `prefix:*` rule matches
+        // whatever follows, so it needs a program and subcommand known to
+        // only read or build.
+        guard content.hasSuffix(":*") else { return true }
+        let sub = words.dropFirst().first ?? ""
+        return wildcardAllowed[program]?.contains(sub) == true
+    }
+
+    /// Program → subcommands a `prefix:*` rule may cover. "" is the program
+    /// on its own. Only build and test runners (they run the project's own
+    /// code, which the agent can already edit) and tools with no option
+    /// that runs a program or writes a file. `rg --pre`, `git log
+    /// --ext-diff`, `git fetch --upload-pack` and the like rule those out;
+    /// they still get an exact-command rule.
+    private static let wildcardAllowed: [String: Set<String>] = [
+        "npm": ["test"],
+        "pnpm": ["test"],
+        "yarn": ["test"],
+        "swift": ["build", "test"],
+        "cargo": ["build", "test", "check"],
+        "go": ["build", "test", "vet"],
+        "git": ["status"],
+        "ls": [""], "pwd": [""], "wc": [""],
+    ]
+
+    /// A file pattern or a fetch domain that names something, not everything.
+    static func safePathOrDomainRule(_ content: String) -> Bool {
+        let broad: Set<String> = ["*", "**", "/**", "//**", "~/**", "~/*", "/*", "./**", "domain:*"]
+        guard !broad.contains(content), !content.hasPrefix("//"), !content.hasPrefix("~/") || content.count > 4 else { return false }
+        if content.hasPrefix("domain:") {
+            let host = content.dropFirst("domain:".count)
+            return !host.isEmpty && !host.contains("*")
+        }
+        return true
+    }
+
+    /// A folder below the home folder's own level: not `/`, `~`, `/Users`,
+    /// or a top-level system folder, after `..` and symlinks are resolved.
+    static func safeFolder(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        let resolved = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.resolvingSymlinksInPath().path
+        let parts = resolved.split(separator: "/")
+        guard parts.count >= 3, resolved != home, !home.hasPrefix(resolved + "/") else { return nil }
+        return resolved
+    }
+
+    /// A short button label and the exact scope for its tooltip and the log.
+    static func describe(_ suggestions: [[String: Any]]) -> (label: String, detail: String)? {
+        guard let first = suggestions.first else { return nil }
+        let details = suggestions.compactMap(detail)
+        guard !details.isEmpty else { return nil }
+        let label: String = switch first["type"] as? String {
+        case "setMode": String(localized: "Allow all edits")
+        case "addDirectories": String(localized: "Allow folder")
+        default: String(localized: "Don't ask again")
+        }
+        return (label, details.joined(separator: "; "))
+    }
+
+    private static func detail(_ suggestion: [String: Any]) -> String? {
+        let place = placement(suggestion["destination"] as? String)
+        switch suggestion["type"] as? String {
+        case "addRules":
+            let rules = ((suggestion["rules"] as? [[String: String]]) ?? []).compactMap { rule -> String? in
+                guard let tool = rule["toolName"], let content = rule["ruleContent"] else { return nil }
+                return "\(tool)(\(content))"
+            }
+            guard !rules.isEmpty else { return nil }
+            return String(localized: "Always allow \(rules.joined(separator: ", ")) \(place)")
+        case "setMode":
+            return String(localized: "Accept every edit \(place)")
+        case "addDirectories":
+            let folders = (suggestion["directories"] as? [String]) ?? []
+            return String(localized: "Allow work in \(folders.joined(separator: ", ")) \(place)")
+        default:
+            return nil
+        }
+    }
+
+    private static func placement(_ destination: String?) -> String {
+        switch destination {
+        case "session": String(localized: "for this session")
+        default: String(localized: "in this project")
+        }
+    }
+}
+
+/// Commands that destroy work or reach past the project: these take a held
+/// press to allow, and are never offered "don't ask again". Wrappers are
+/// unwrapped and checked inside; anything that runs code it can't see
+/// (eval, a substitution, an unreadable `sh -c`) counts as destructive.
+enum AgentCommandRisk {
+    static func isDestructive(_ command: String) -> Bool {
+        isDestructive(command, depth: 0)
+    }
+
+    private static func isDestructive(_ command: String, depth: Int) -> Bool {
+        guard depth < 4 else { return true }
+        // Code that runs before the command is known.
+        if command.contains("$(") || command.contains("`") || command.contains("<(") { return true }
+        var text = command
+        for separator in ["&&", "||", "|&"] { text = text.replacingOccurrences(of: separator, with: "\n") }
+        let segments = text.split(whereSeparator: { ";|&\n".contains($0) })
+        return segments.contains { segmentIsDestructive(String($0), depth: depth) }
+    }
+
+    /// Words of a segment with quotes removed: `"rm" -rf` is still `rm`.
+    /// A quote that never closes makes the whole segment unreadable.
+    private static func words(_ segment: String) -> [String]? {
+        var words: [String] = []
+        var current = ""
+        var quote: Character?
+        var started = false
+        for character in segment {
+            if let open = quote {
+                if character == open { quote = nil } else { current.append(character) }
+            } else if character == "\"" || character == "'" {
+                quote = character
+                started = true
+            } else if character.isWhitespace {
+                if started || !current.isEmpty { words.append(current) }
+                current = ""
+                started = false
+            } else if character == "\\" {
+                continue
+            } else {
+                current.append(character)
+                started = true
+            }
+        }
+        guard quote == nil else { return nil }
+        if started || !current.isEmpty { words.append(current) }
+        return words
+    }
+
+    private struct WrapperOptions {
+        var flags: Set<String> = []
+        var valued: Set<String> = []
+        var takesDuration = false
+    }
+
+    /// The options each wrapper takes before the command it runs. `env -S`
+    /// is absent on purpose: it splits a string into a command.
+    private static let wrapperOptions: [String: WrapperOptions] = [
+        "env": .init(flags: ["-i", "-0", "-v", "--ignore-environment", "--null"], valued: ["-u", "-P", "-C", "--unset", "--chdir"]),
+        "command": .init(flags: ["-p"]),
+        "builtin": .init(),
+        "exec": .init(flags: ["-c", "-l"], valued: ["-a"]),
+        "time": .init(flags: ["-p", "-l", "-h", "-a"], valued: ["-o"]),
+        "nice": .init(valued: ["-n", "--adjustment"]),
+        "nohup": .init(),
+        "caffeinate": .init(flags: ["-d", "-i", "-m", "-s", "-u"], valued: ["-t", "-w"]),
+        "timeout": .init(flags: ["-f", "-p", "-v", "--foreground", "--preserve-status", "--verbose"],
+                         valued: ["-s", "-k", "--signal", "--kill-after"], takesDuration: true),
+        "gtimeout": .init(flags: ["--foreground", "--preserve-status", "--verbose", "-v"],
+                          valued: ["-s", "-k", "--signal", "--kill-after"], takesDuration: true),
+    ]
+    private static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "fish", "ksh"]
+
+    private static func segmentIsDestructive(_ segment: String, depth: Int) -> Bool {
+        guard var words = words(segment) else { return true }
+        // Assignments and wrappers in front of the real program. Each
+        // wrapper's options are read by its own rules; an option it doesn't
+        // know makes the command unreadable.
+        while let first = words.first {
+            let name = URL(fileURLWithPath: first).lastPathComponent
+            if first.contains("=") && !first.hasPrefix("-") {
+                words.removeFirst()
+                continue
+            }
+            guard let options = wrapperOptions[name] else { break }
+            words.removeFirst()
+            while let next = words.first, next.hasPrefix("-") {
+                words.removeFirst()
+                if next == "--" { break }
+                if options.flags.contains(next) { continue }
+                if options.valued.contains(next) {
+                    guard !words.isEmpty else { return true }
+                    words.removeFirst()
+                    continue
+                }
+                return true
+            }
+            // `timeout 10 cmd`: the duration before the command.
+            if options.takesDuration {
+                guard let duration = words.first, Double(duration.trimmingCharacters(in: CharacterSet(charactersIn: "smhd"))) != nil
+                else { return true }
+                words.removeFirst()
+            }
+        }
+        guard let first = words.first else { return false }
+        // `$CMD`, `${…}`: the program isn't known until the shell runs it.
+        guard !first.contains("$") else { return true }
+        let program = URL(fileURLWithPath: first).lastPathComponent
+        let args = Array(words.dropFirst())
+        let flags = args.filter { $0.hasPrefix("-") }
+        func shortFlag(_ letter: Character) -> Bool {
+            flags.contains { !$0.hasPrefix("--") && $0.dropFirst().contains(letter) }
+        }
+        if shells.contains(program) {
+            // `bash -c "…"` runs the string: check it. A script file can't be read here.
+            guard let index = args.firstIndex(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("c") }),
+                  index + 1 < args.count
+            else { return !args.isEmpty }
+            return isDestructive(args[index + 1], depth: depth + 1)
+        }
+        switch program {
+        case "eval", "source", ".": return true
+        case "xargs", "parallel":
+            // Options with values (`-I {}`, `-n 1`) make the inner command
+            // unreadable here; only a plain `xargs <command>` is checked.
+            guard args.first.map({ !$0.hasPrefix("-") }) == true else { return true }
+            return isDestructive(args.joined(separator: " "), depth: depth + 1)
+        case "sudo", "doas", "su", "dd", "shred", "diskutil", "truncate", "srm": return true
+        case "rm":
+            let recursive = shortFlag("r") || shortFlag("R") || flags.contains("--recursive")
+            let force = shortFlag("f") || flags.contains("--force")
+            return recursive && force
+        case "chmod", "chown", "chgrp":
+            return shortFlag("R") || flags.contains("--recursive")
+        case "find":
+            return args.contains("-delete") || args.contains("-exec") || args.contains("-execdir")
+        case "git":
+            guard let sub = args.first(where: { !$0.hasPrefix("-") }) else { return false }
+            switch sub {
+            case "push":
+                return flags.contains { $0 == "-f" || $0 == "--force" || $0.hasPrefix("--force-with-lease") || $0 == "--mirror" || $0 == "--delete" || $0 == "-d" }
+                    || args.contains { $0.hasPrefix(":") || $0.hasPrefix("+") }
+            case "reset": return flags.contains("--hard")
+            case "clean": return shortFlag("f") || flags.contains("--force")
+            case "branch": return shortFlag("D")
+            case "checkout", "restore": return args.contains(".") || args.contains("--")
+            default: return false
+            }
+        default:
+            if program.hasPrefix("mkfs") { return true }
+        }
+        let upper = segment.uppercased()
+        return upper.contains("DROP TABLE") || upper.contains("DROP DATABASE")
+            || upper.contains("DROP SCHEMA") || upper.contains("TRUNCATE TABLE")
+    }
+}
+
+/// Every answer Nano gives a permission card, one JSON line each, kept on
+/// this Mac only. Off with `agents.decisionLog` set to false.
+enum AgentDecisionLog {
+    static let defaultsKey = "agents.decisionLog"
+
+    static var file: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Nano/decisions.jsonl")
+    }
+
+    static func record(provider: String, tool: String, target: String, decision: String, scope: String?,
+                       at date: Date = Date(), to url: URL = file, defaults: UserDefaults = .standard) {
+        guard defaults.object(forKey: defaultsKey) as? Bool ?? true else { return }
+        // The test host shares this Mac's Application Support; its answers
+        // are not the user's.
+        if url == file, NSClassFromString("XCTestCase") != nil { return }
+        var entry: [String: Any] = [
+            "at": ISO8601DateFormatter().string(from: date),
+            "agent": provider,
+            "tool": tool,
+            "target": String(target.prefix(200)),
+            "decision": decision,
+        ]
+        if let scope { entry["scope"] = scope }
+        guard var line = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]) else { return }
+        line.append(0x0A)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: line)
+        } else {
+            try? line.write(to: url)
+        }
+    }
 }
