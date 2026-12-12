@@ -5103,16 +5103,6 @@
         }
       }
     },
-    "Clean up your Mac with an agent, right from Storage.": {
-      "localizations": {
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mac'ini bir ajanla temizle, doğrudan Storage'dan."
-          }
-        }
-      }
-    },
     "Cleaning up": {
       "localizations": {
         "tr": {
@@ -5419,6 +5409,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Codex onayları"
+          }
+        }
+      }
+    },
+    "Codex auto-review stays quiet in Nano.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codex otomatik incelediğinde Nano sessiz kalır."
           }
         }
       }

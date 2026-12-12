@@ -1980,7 +1980,7 @@ private struct WelcomeCard: View {
     @ObservedObject var viewModel: IslandViewModel
 
     /// Rewrite for each release: the one thing to try first.
-    private let headline: LocalizedStringKey = "Clean up your Mac with an agent, right from Storage."
+    private let headline: LocalizedStringKey = "Codex auto-review stays quiet in Nano."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
