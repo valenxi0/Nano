@@ -1594,6 +1594,8 @@ final class AgentHookBridge: ObservableObject {
             let newline = Data([0x0a])
             var end = size
             var suffix = Data()
+            var suffixEnd = size
+            var suffixHasMarker = false
             var covered = floor
             while end > floor {
                 let start = end - min(chunk, end - floor)
@@ -1603,17 +1605,34 @@ final class AgentHookBridge: ObservableObject {
                 if end == size, let last = data.range(of: newline, options: .backwards) {
                     covered = start + UInt64(last.upperBound)
                 }
+                let recordEnd = suffixEnd
+                let lastIsCandidate = suffixHasMarker
+                let firstBreak = data.range(of: newline)
                 end = start
                 data.append(suffix)
-                // A single tool output can span many chunks. Keep just the
-                // part of the split line that can belong to a context.
-                let first = start == floor ? 0 : data.range(of: newline)?.upperBound ?? data.count
-                suffix = data.prefix(min(first, Int(chunk)))
+                // A tool output can span many chunks. Retain only enough to
+                // recognize a split marker, then read the rest for contexts.
+                let first = start == floor ? 0 : firstBreak?.upperBound ?? data.count
+                if let firstBreak {
+                    suffixEnd = start + UInt64(firstBreak.lowerBound)
+                    suffixHasMarker = false
+                }
+                suffixHasMarker = suffixHasMarker || data.range(of: marker, in: 0..<first) != nil
+                suffix = data.prefix(min(first, marker.count - 1))
                 guard first < data.count,
-                      data.range(of: marker, in: first..<data.count) != nil else { continue }
+                      lastIsCandidate || data.range(of: marker, in: first..<data.count) != nil else { continue }
                 for line in data[first...].split(separator: 0x0a).reversed()
-                where line.range(of: marker) != nil {
-                    guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                where (lastIsCandidate && line.endIndex == data.endIndex) || line.range(of: marker) != nil {
+                    var record = line
+                    let readEnd = start + UInt64(line.endIndex)
+                    if line.endIndex == data.endIndex, recordEnd > readEnd {
+                        let remaining = Int(recordEnd - readEnd)
+                        guard (try? handle.seek(toOffset: readEnd)) != nil,
+                              let rest = try? handle.read(upToCount: remaining),
+                              rest.count == remaining else { return nil }
+                        record.append(rest)
+                    }
+                    guard let object = try? JSONSerialization.jsonObject(with: record) as? [String: Any]
                     else { return nil }
                     guard object["type"] as? String == "turn_context" else { continue }
                     guard let payload = object["payload"] as? [String: Any],
