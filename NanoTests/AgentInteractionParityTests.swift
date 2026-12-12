@@ -771,6 +771,17 @@ final class AgentInteractionParityTests: XCTestCase {
         XCTAssertEqual(AgentHookBridge.CodexTurnReviewer.read(rolloutPath: rollout.path, turnID: "human")?.name, "user")
     }
 
+    func testCodexLargeHumanContextSpanningThreeChunks() throws {
+        let url = root.appendingPathComponent("large-context.jsonl")
+        let instructions = String(repeating: "x", count: 290 * 1024)
+        let output = String(repeating: "y", count: 240 * 1024)
+        try #"""
+        {"type":"turn_context","payload":{"turn_id":"t","instructions":"\#(instructions)","approvals_reviewer":"user"}}
+        {"type":"response_item","payload":{"text":"\#(output)"}}
+        """#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(AgentHookBridge.CodexTurnReviewer.read(rolloutPath: url.path, turnID: "t")?.name, "user")
+    }
+
     func testCodexReviewerTracksAppendAndTurnChanges() throws {
         let url = try codexRollout(reviewer: "user", turnID: "first")
         typealias Reviewer = AgentHookBridge.CodexTurnReviewer
