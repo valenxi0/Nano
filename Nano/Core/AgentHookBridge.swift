@@ -227,6 +227,7 @@ final class AgentHookBridge: ObservableObject {
         /// Supplied by the agent, so the right transcript is known without
         /// enumerating a directory to guess at it.
         var transcriptPath: String?
+        var codexReviewer: CodexTurnReviewer?
         var lastTool: String?
         var lastToolInputDescription: String?
         var lastToolKindRaw: String?
@@ -614,15 +615,16 @@ final class AgentHookBridge: ObservableObject {
                 ?? (input["url"] as? String)
             var answerable = adapter?.controls.contains(.approvePermission) == true
             if adapter?.provider == .codex {
-                // The hook runs before Codex's own reviewer. A card here would
-                // take the decision from Codex's auto-review, so answer
-                // nothing and let Codex continue its own approval flow.
-                let path = event["transcript_path"] as? String
-                let turnID = event["turn_id"] as? String
+                // PermissionRequest runs before Codex's reviewer. Even a passive
+                // card would alert the user for a decision Codex may handle.
+                guard let sessionID, let path = event["transcript_path"] as? String,
+                      let turnID = event["turn_id"] as? String else { return nil }
+                let previous = sessionStates[sessionID]?.codexReviewer
                 let reviewer = await Task.detached {
-                    path.flatMap { Self.codexApprovalsReviewer(rolloutPath: $0, turnID: turnID) }
+                    CodexTurnReviewer.read(rolloutPath: path, turnID: turnID, previous: previous)
                 }.value
-                if let reviewer, reviewer != "user" { return nil }
+                sessionStates[sessionID]?.codexReviewer = reviewer
+                guard reviewer?.name == "user" else { return nil }
                 answerable = answerable && answersCodexApprovals
             }
 
@@ -1561,36 +1563,69 @@ final class AgentHookBridge: ObservableObject {
         sessionsWaitingOnHost[sessionID] = nil
     }
 
-    /// Who decides approvals in this Codex turn: `user`, or Codex's own
-    /// reviewer (`auto_review`, `guardian_subagent`). Codex writes it into
-    /// each turn's `turn_context` line of the rollout; hook payloads do not
-    /// carry it. The line is near the end, so the file is read backwards.
-    nonisolated static func codexApprovalsReviewer(rolloutPath: String, turnID: String?) -> String? {
-        guard let handle = FileHandle(forReadingAtPath: rolloutPath) else { return nil }
-        defer { try? handle.close() }
-        guard var end = try? handle.seekToEnd() else { return nil }
-        let chunk: UInt64 = 256 * 1024
-        let limit: UInt64 = 16 * 1024 * 1024
-        var tail = Data()
-        while end > 0, tail.count < limit {
-            let start = end > chunk ? end - chunk : 0
-            try? handle.seek(toOffset: start)
-            guard let data = try? handle.read(upToCount: Int(end - start)) else { return nil }
-            tail = data + tail
-            end = start
-            // Every complete line after the first newline; the first may be cut.
-            let lines = tail.split(separator: UInt8(ascii: "\n"))
-            for line in lines.dropFirst(end > 0 ? 1 : 0).reversed()
-            where line.range(of: Data("\"turn_context\"".utf8)) != nil {
-                guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                      object["type"] as? String == "turn_context",
-                      let payload = object["payload"] as? [String: Any]
-                else { continue }
-                if let turnID, let lineTurn = payload["turn_id"] as? String, lineTurn != turnID { continue }
-                return payload["approvals_reviewer"] as? String
-            }
+    struct CodexTurnReviewer: Equatable, Sendable {
+        let name: String
+        private let turnID: String
+        private let file: FileID
+        private let offset: UInt64
+
+        private struct FileID: Equatable, Sendable {
+            let device: dev_t
+            let inode: ino_t
         }
-        return nil
+
+        /// Rollouts are append-only. Only reuse a complete record from this
+        /// turn and file, after checking for a newer context in the append.
+        nonisolated static func read(
+            rolloutPath: String, turnID: String, previous: Self? = nil
+        ) -> Self? {
+            guard !turnID.isEmpty, let handle = FileHandle(forReadingAtPath: rolloutPath) else { return nil }
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(handle.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  let size = try? handle.seekToEnd() else { return nil }
+            let file = FileID(device: info.st_dev, inode: info.st_ino)
+            let cached = previous.flatMap {
+                $0.turnID == turnID && $0.file == file && $0.offset <= size ? $0 : nil
+            }
+            let floor = cached?.offset ?? 0
+            let chunk: UInt64 = 256 * 1024
+            let marker = Data(#""turn_context""#.utf8)
+            let newline = Data([0x0a])
+            var end = size
+            var suffix = Data()
+            var covered = floor
+            while end > floor {
+                let start = end - min(chunk, end - floor)
+                guard (try? handle.seek(toOffset: start)) != nil,
+                      var data = try? handle.read(upToCount: Int(end - start)),
+                      data.count == end - start else { return nil }
+                if end == size, let last = data.range(of: newline, options: .backwards) {
+                    covered = start + UInt64(last.upperBound)
+                }
+                end = start
+                data.append(suffix)
+                // A single tool output can span many chunks. Keep just the
+                // part of the split line that can belong to a context.
+                let first = start == floor ? 0 : data.range(of: newline)?.upperBound ?? data.count
+                suffix = data.prefix(min(first, Int(chunk)))
+                guard first < data.count,
+                      data.range(of: marker, in: first..<data.count) != nil else { continue }
+                for line in data[first...].split(separator: 0x0a).reversed()
+                where line.range(of: marker) != nil {
+                    guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                    else { return nil }
+                    guard object["type"] as? String == "turn_context" else { continue }
+                    guard let payload = object["payload"] as? [String: Any],
+                          let id = payload["turn_id"] as? String else { return nil }
+                    guard id == turnID else { continue }
+                    guard let name = payload["approvals_reviewer"] as? String else { return nil }
+                    return Self(name: name, turnID: turnID, file: file, offset: covered)
+                }
+            }
+            guard let cached else { return nil }
+            return Self(name: cached.name, turnID: turnID, file: file, offset: covered)
+        }
     }
 
     private func append(_ request: PendingRequest) {
