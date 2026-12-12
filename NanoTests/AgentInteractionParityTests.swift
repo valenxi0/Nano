@@ -719,9 +719,62 @@ final class AgentInteractionParityTests: XCTestCase {
         let rollout = try codexRollout(reviewer: "auto_review", turnID: "t1", padding: 600)
         XCTAssertEqual(AgentHookBridge.codexApprovalsReviewer(rolloutPath: rollout.path, turnID: "t1"), "auto_review")
         XCTAssertEqual(AgentHookBridge.codexApprovalsReviewer(rolloutPath: rollout.path, turnID: "old"), "user")
-        XCTAssertEqual(AgentHookBridge.codexApprovalsReviewer(rolloutPath: rollout.path, turnID: nil), "auto_review")
+        XCTAssertNil(AgentHookBridge.codexApprovalsReviewer(rolloutPath: rollout.path, turnID: nil))
         XCTAssertNil(AgentHookBridge.codexApprovalsReviewer(rolloutPath: rollout.path, turnID: "missing"))
         XCTAssertNil(AgentHookBridge.codexApprovalsReviewer(rolloutPath: "/nonexistent/rollout.jsonl", turnID: "t1"))
+    }
+
+    private func assertCodexDefers(
+        _ bridge: AgentHookBridge, rollout: URL?, turnID: String?, tool: String = "Bash",
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        var event: [String: Any] = [
+            "hook_event_name": "PermissionRequest", "session_id": "goal", "tool_name": tool,
+            "tool_input": tool == "Bash" ? ["command": "printf test"] : ["code": "1+1"],
+        ]
+        event["transcript_path"] = rollout?.path
+        event["turn_id"] = turnID
+        bridge.didRequestAttention = { [weak bridge] request in
+            XCTFail("Unexpected Codex approval card for \(tool)", file: file, line: line)
+            bridge?.respond(to: request.id, choice: nil)
+        }
+        defer { bridge.didRequestAttention = nil }
+        let reply = await bridge.handle(try payload(source: "codex", event))
+        XCTAssertNil(reply, file: file, line: line)
+        XCTAssertTrue(bridge.pending.isEmpty, file: file, line: line)
+        XCTAssertTrue(bridge.sessionsWaitingOnHost.isEmpty, file: file, line: line)
+        XCTAssertEqual(bridge.sessionStates["goal"]?.isWorking, true, file: file, line: line)
+    }
+
+    func testCodexLongGoalTurnDefersShellAndMCPApprovals() async throws {
+        let rollout = try codexRollout(reviewer: "auto_review", turnID: "goal-turn")
+        let handle = try FileHandle(forWritingTo: rollout)
+        try handle.seekToEnd()
+        let output = #"{"type":"response_item","payload":{"text":"\#(String(repeating: "x", count: 1_048_576))"}}"#
+        for _ in 0..<17 { try handle.write(contentsOf: Data((output + "\n").utf8)) }
+        try handle.close()
+
+        let bridge = AgentHookBridge()
+        try await assertCodexDefers(bridge, rollout: rollout, turnID: "goal-turn")
+        try await assertCodexDefers(bridge, rollout: rollout, turnID: "goal-turn", tool: "mcp__aside__repl")
+    }
+
+    func testCodexUnconfirmedReviewerNeverRequestsAttention() async throws {
+        let prior = try codexRollout(reviewer: "user", turnID: "prior")
+        let incomplete = root.appendingPathComponent("incomplete.jsonl")
+        try #"""
+        {"type":"turn_context","payload":{"turn_id":"current"}}
+        {"type":"turn_context","payload":{"approvals_reviewer":"user"}}
+        """#.write(to: incomplete, atomically: true, encoding: .utf8)
+        let bridge = AgentHookBridge()
+        for enabled in [true, false] {
+            bridge.answersCodexApprovals = enabled
+            try await assertCodexDefers(bridge, rollout: nil, turnID: "current")
+            try await assertCodexDefers(bridge, rollout: prior, turnID: nil)
+            try await assertCodexDefers(bridge, rollout: prior, turnID: "current")
+            try await assertCodexDefers(bridge, rollout: incomplete, turnID: "current")
+            try await assertCodexDefers(bridge, rollout: root.appendingPathComponent("missing"), turnID: "current")
+        }
     }
 
     /// Codex runs the hook before its auto-review. A card would take the
